@@ -21,14 +21,16 @@ pub struct MornyeInfo {
 /// Extension entry returned by `GET /api/v1/extensions`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MornyeExtension {
-    #[serde(default)]
+    #[serde(default, alias = "provider")]
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "installed")]
     pub enabled: Option<bool>,
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Download job status returned by `POST /api/v1/downloads` and `GET /api/v1/downloads/{id}`.
@@ -63,6 +65,11 @@ impl MornyeDownloadJob {
 #[derive(Debug, Deserialize)]
 struct ExtensionsWrapper {
     extensions: Vec<MornyeExtension>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProvidersWrapper {
+    providers: Vec<MornyeExtension>,
 }
 
 #[derive(Debug, Serialize)]
@@ -278,6 +285,9 @@ impl MornyeClient {
         }
         if let Ok(wrapper) = serde_json::from_str::<ExtensionsWrapper>(&body) {
             return Ok(wrapper.extensions);
+        }
+        if let Ok(wrapper) = serde_json::from_str::<ProvidersWrapper>(&body) {
+            return Ok(wrapper.providers);
         }
 
         Err(anyhow!(
@@ -549,6 +559,16 @@ mod tests {
                 r#"{"extensions":[{"id":"qobuz-web","name":"Qobuz","enabled":true}]}"#,
             );
             s3.write_all(resp3.as_bytes()).await.unwrap();
+
+            // /api/v1/extensions (live Mornye v2.4.7 providers wrapper)
+            let (mut s4, _) = listener.accept().await.unwrap();
+            let _ = s4.read(&mut buf).await.unwrap();
+            let resp4 = http_response(
+                "200 OK",
+                "application/json",
+                r#"{"providers":[{"provider":"ext:tidal-web","version":"1.2.26","installed":true}],"totals":{"extensions":1}}"#,
+            );
+            s4.write_all(resp4.as_bytes()).await.unwrap();
         });
 
         let client = MornyeClient::new(base_url, None);
@@ -564,6 +584,12 @@ mod tests {
         let exts_wrap = client.get_extensions().await.unwrap();
         assert_eq!(exts_wrap.len(), 1);
         assert_eq!(exts_wrap[0].id, "qobuz-web");
+
+        let exts_providers = client.get_extensions().await.unwrap();
+        assert_eq!(exts_providers.len(), 1);
+        assert_eq!(exts_providers[0].id, "ext:tidal-web");
+        assert_eq!(exts_providers[0].enabled, Some(true));
+        assert_eq!(exts_providers[0].version.as_deref(), Some("1.2.26"));
 
         server.await.unwrap();
     }
