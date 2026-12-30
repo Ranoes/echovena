@@ -61,6 +61,10 @@ pub fn handler(key: Key, app: &mut App) {
       app.apply(Action::RunPlaylistSync);
       app.set_status_message("Bidirectional playlist sync started in background...".to_string(), 5);
     }
+    Key::Char('a') => {
+      app.begin_spotify_login_action();
+      app.set_status_message("Starting Spotify Browser OAuth login (Free & Premium)...".to_string(), 6);
+    }
     Key::Char('c') | Key::Char('C') => {
       app.view.sync_auth_modal = Some(crate::core::app::SyncAuthModalType::SpotifySpDc);
       app.view.sync_auth_input.clear();

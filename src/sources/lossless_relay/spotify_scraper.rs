@@ -148,15 +148,66 @@ impl SpotifyScraper {
         headers
     }
 
-    /// Fetches a single track's full metadata including ISRC
+    /// Fetches the public embed entity JSON from `open.spotify.com/embed/{kind}/{id}` (`__NEXT_DATA__`).
+    /// Works with zero login even when `get_access_token` returns 403 Forbidden.
+    pub async fn fetch_embed_entity(&self, kind: &str, id: &str) -> Result<serde_json::Value> {
+        let url = format!("https://open.spotify.com/embed/{kind}/{id}");
+        let resp = self
+            .client
+            .get(&url)
+            .header(USER_AGENT, DEFAULT_USER_AGENT)
+            .send()
+            .await
+            .with_context(|| format!("failed to fetch spotify embed page for {kind}/{id}"))?;
+
+        if !resp.status().is_success() {
+            return Err(anyhow!(
+                "spotify embed page for {kind}/{id} returned HTTP {}",
+                resp.status()
+            ));
+        }
+
+        let html = resp
+            .text()
+            .await
+            .context("failed to read spotify embed html")?;
+        extract_embed_entity(&html)
+    }
+
+    async fn resolve_bearer_token(&self) -> Option<String> {
+        #[cfg(feature = "spotify-session")]
+        {
+            if let Ok(Some(tok)) = crate::infra::spotify::credentials::refresh_saved_spotify_oauth().await {
+                return Some(tok);
+            }
+        }
+        None
+    }
+
+    /// Fetches a single track's full metadata including ISRC when OAuth is available,
+    /// falling back to the public Spotify embed page and legacy web token.
     pub async fn fetch_track(&self, track_id: &str) -> Result<PlaylistTrack> {
+        if let Some(token) = self.resolve_bearer_token().await {
+            if let Ok(track) = self.fetch_track_with_token(track_id, &token).await {
+                return Ok(track);
+            }
+        }
+        if let Ok(entity) = self.fetch_embed_entity("track", track_id).await {
+            if let Ok(track) = parse_embed_track_entity(track_id, &entity) {
+                return Ok(track);
+            }
+        }
         let token = self.get_token().await?;
+        self.fetch_track_with_token(track_id, &token).await
+    }
+
+    async fn fetch_track_with_token(&self, track_id: &str, token: &str) -> Result<PlaylistTrack> {
         let url = format!("{}/tracks/{}", SPOTIFY_API_BASE, track_id);
 
         let resp = self
             .client
             .get(&url)
-            .headers(Self::auth_headers(&token))
+            .headers(Self::auth_headers(token))
             .send()
             .await
             .context("failed to query spotify track endpoint")?;
@@ -194,18 +245,36 @@ impl SpotifyScraper {
         })
     }
 
-    /// Fetches an album and its full list of tracks
+    /// Fetches an album and its full list of tracks (OAuth API -> Embed __NEXT_DATA__ -> legacy token).
     pub async fn fetch_album(
         &self,
         album_id: &str,
     ) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
+        if let Some(token) = self.resolve_bearer_token().await {
+            if let Ok(album) = self.fetch_album_with_token(album_id, &token).await {
+                return Ok(album);
+            }
+        }
+        if let Ok(entity) = self.fetch_embed_entity("album", album_id).await {
+            if let Ok(album) = parse_embed_collection_entity("album", album_id, &entity) {
+                return Ok(album);
+            }
+        }
         let token = self.get_token().await?;
+        self.fetch_album_with_token(album_id, &token).await
+    }
+
+    async fn fetch_album_with_token(
+        &self,
+        album_id: &str,
+        token: &str,
+    ) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
         let url = format!("{}/albums/{}", SPOTIFY_API_BASE, album_id);
 
         let resp = self
             .client
             .get(&url)
-            .headers(Self::auth_headers(&token))
+            .headers(Self::auth_headers(token))
             .send()
             .await
             .context("failed to query spotify album endpoint")?;
@@ -249,7 +318,7 @@ impl SpotifyScraper {
             let page_resp = self
                 .client
                 .get(&page_url)
-                .headers(Self::auth_headers(&token))
+                .headers(Self::auth_headers(token))
                 .send()
                 .await
                 .context("failed to query album tracks page")?;
@@ -295,18 +364,36 @@ impl SpotifyScraper {
         Ok((playlist_record, tracks))
     }
 
-    /// Fetches a public playlist and all its tracks with pagination (100 tracks per page)
+    /// Fetches a playlist and all its tracks (OAuth API -> Embed __NEXT_DATA__ -> legacy token).
     pub async fn fetch_playlist(
         &self,
         playlist_id: &str,
     ) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
+        if let Some(token) = self.resolve_bearer_token().await {
+            if let Ok(pl) = self.fetch_playlist_with_token(playlist_id, &token).await {
+                return Ok(pl);
+            }
+        }
+        if let Ok(entity) = self.fetch_embed_entity("playlist", playlist_id).await {
+            if let Ok(pl) = parse_embed_collection_entity("playlist", playlist_id, &entity) {
+                return Ok(pl);
+            }
+        }
         let token = self.get_token().await?;
+        self.fetch_playlist_with_token(playlist_id, &token).await
+    }
+
+    async fn fetch_playlist_with_token(
+        &self,
+        playlist_id: &str,
+        token: &str,
+    ) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
         let url = format!("{}/playlists/{}", SPOTIFY_API_BASE, playlist_id);
 
         let resp = self
             .client
             .get(&url)
-            .headers(Self::auth_headers(&token))
+            .headers(Self::auth_headers(token))
             .send()
             .await
             .context("failed to query spotify playlist endpoint")?;
@@ -349,7 +436,7 @@ impl SpotifyScraper {
             let page_resp = self
                 .client
                 .get(&page_url)
-                .headers(Self::auth_headers(&token))
+                .headers(Self::auth_headers(token))
                 .send()
                 .await
                 .context("failed to query playlist tracks page")?;
@@ -406,6 +493,155 @@ impl SpotifyScraper {
 
         Ok((playlist_record, tracks))
     }
+}
+
+fn extract_embed_entity(html: &str) -> Result<serde_json::Value> {
+    let marker = html
+        .find("id=\"__NEXT_DATA__\"")
+        .or_else(|| html.find("id='__NEXT_DATA__'"))
+        .ok_or_else(|| anyhow!("__NEXT_DATA__ script tag missing in spotify embed html"))?;
+    let json_start = html[marker..]
+        .find('>')
+        .map(|i| marker + i + 1)
+        .ok_or_else(|| anyhow!("malformed __NEXT_DATA__ opening tag"))?;
+    let json_end = html[json_start..]
+        .find("</script>")
+        .map(|i| json_start + i)
+        .ok_or_else(|| anyhow!("missing </script> terminator for __NEXT_DATA__"))?;
+    let root: serde_json::Value = serde_json::from_str(html[json_start..json_end].trim())
+        .context("failed parsing spotify embed __NEXT_DATA__ json")?;
+    root.pointer("/props/pageProps/state/data/entity")
+        .cloned()
+        .ok_or_else(|| anyhow!("spotify embed __NEXT_DATA__ missing entity payload"))
+}
+
+fn embed_cover_art(entity: &serde_json::Value) -> Option<String> {
+    entity
+        .pointer("/coverArt/sources/0/url")
+        .or_else(|| entity.pointer("/visualIdentity/image/0/url"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+fn parse_embed_collection_entity(
+    kind: &str,
+    id: &str,
+    entity: &serde_json::Value,
+) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
+    let title = entity
+        .get("name")
+        .or_else(|| entity.get("title"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("spotify embed {kind} entity missing title"))?;
+    let author = entity
+        .get("subtitle")
+        .and_then(|v| v.as_str())
+        .map(|s| s.replace('\u{00a0}', " ").trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cover_art = embed_cover_art(entity);
+    let playlist_id = format!("spotify:{kind}:{id}");
+    let album_name = (kind == "album").then(|| title.clone());
+
+    let raw_list = entity
+        .get("trackList")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("spotify embed {kind} entity missing trackList"))?;
+
+    let mut tracks = Vec::with_capacity(raw_list.len());
+    for (idx, item) in raw_list.iter().enumerate() {
+        let Some(track_title) = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let uri = item
+            .get("uri")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let source_track_id = if uri.starts_with("spotify:track:") {
+            uri
+        } else {
+            format!("spotify:embed:{kind}:{id}:{idx}")
+        };
+        let artist = item
+            .get("subtitle")
+            .and_then(|v| v.as_str())
+            .map(|s| s.replace('\u{00a0}', " ").trim().to_string())
+            .unwrap_or_else(|| "Unknown Artist".to_string());
+        let duration_ms = item.get("duration").and_then(|v| v.as_i64()).unwrap_or(0);
+        tracks.push(PlaylistTrack {
+            playlist_id: playlist_id.clone(),
+            position: tracks.len() as i64,
+            source_track_id,
+            raw_title: track_title.to_string(),
+            clean_title: track_title.to_string(),
+            artist,
+            album: album_name.clone(),
+            duration_ms,
+            isrc: None,
+            cover_art_url: cover_art.clone(),
+        });
+    }
+
+    let playlist_record = ImportedPlaylist {
+        id: playlist_id,
+        platform: "spotify".to_string(),
+        title,
+        author,
+        source_url: format!("https://open.spotify.com/{kind}/{id}"),
+        cover_art_url: cover_art,
+        snapshot_id: None,
+        track_count: tracks.len() as i64,
+        last_synced_at: Utc::now().timestamp(),
+    };
+    Ok((playlist_record, tracks))
+}
+
+fn parse_embed_track_entity(id: &str, entity: &serde_json::Value) -> Result<PlaylistTrack> {
+    let title = entity
+        .get("name")
+        .or_else(|| entity.get("title"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("spotify embed track entity missing title"))?;
+    let artist = entity
+        .get("artists")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            entity
+                .get("subtitle")
+                .and_then(|v| v.as_str())
+                .map(|s| s.replace('\u{00a0}', " ").trim().to_string())
+        })
+        .unwrap_or_else(|| "Unknown Artist".to_string());
+    let duration_ms = entity.get("duration").and_then(|v| v.as_i64()).unwrap_or(0);
+    let cover_art = embed_cover_art(entity);
+    Ok(PlaylistTrack {
+        playlist_id: "direct_track".to_string(),
+        position: 0,
+        source_track_id: format!("spotify:track:{id}"),
+        raw_title: title.clone(),
+        clean_title: title,
+        artist,
+        album: None,
+        duration_ms,
+        isrc: None,
+        cover_art_url: cover_art,
+    })
 }
 
 // Internal Spotify API DTOs
@@ -529,5 +765,27 @@ mod tests {
         );
 
         assert_eq!(parse_spotify_url("https://youtube.com/watch?v=123"), None);
+    }
+
+    #[test]
+    fn test_parse_embed_next_data_playlist_and_track() {
+        let playlist_html = r#"<html><head></head><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Today's Top Hits","subtitle":"Spotify","coverArt":{"sources":[{"url":"https://i.scdn.co/cover.jpg"}]},"trackList":[{"uri":"spotify:track:abc123","title":"the cure","subtitle":"Olivia\u00a0Rodrigo","duration":215000},{"uri":"spotify:track:def456","title":"Birds of a Feather","subtitle":"Billie Eilish","duration":210000}]}}}}}}</script></body></html>"#;
+        let entity = extract_embed_entity(playlist_html).unwrap();
+        let (pl, tracks) = parse_embed_collection_entity("playlist", "37i9dQZF1DXcBWIGoYBM5M", &entity).unwrap();
+        assert_eq!(pl.title, "Today's Top Hits");
+        assert_eq!(pl.author.as_deref(), Some("Spotify"));
+        assert_eq!(pl.cover_art_url.as_deref(), Some("https://i.scdn.co/cover.jpg"));
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].clean_title, "the cure");
+        assert_eq!(tracks[0].artist, "Olivia Rodrigo");
+        assert_eq!(tracks[0].source_track_id, "spotify:track:abc123");
+        assert_eq!(tracks[0].duration_ms, 215000);
+
+        let track_html = r#"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"the cure","artists":[{"name":"Olivia Rodrigo"}],"duration":215000}}}}}}</script>"#;
+        let track_entity = extract_embed_entity(track_html).unwrap();
+        let track = parse_embed_track_entity("abc123", &track_entity).unwrap();
+        assert_eq!(track.clean_title, "the cure");
+        assert_eq!(track.artist, "Olivia Rodrigo");
+        assert_eq!(track.duration_ms, 215000);
     }
 }

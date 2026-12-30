@@ -8,7 +8,7 @@ use ring::aead::{
 };
 use ring::pbkdf2;
 use ring::rand::{SecureRandom, SystemRandom};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -23,6 +23,19 @@ const SALT: &[u8] = b"EchoVena-sp_dc-credentials-salt-v1";
 /// Resolve path to encrypted credentials file: ~/.local/share/echovena/credentials.enc
 pub fn credentials_path() -> Option<PathBuf> {
     crate::core::paths::app_data_dir().map(|d| d.join("credentials.enc"))
+}
+
+/// Resolve path to encrypted Spotify OAuth token file: ~/.local/share/echovena/spotify_oauth.enc
+pub fn spotify_oauth_path() -> Option<PathBuf> {
+    crate::core::paths::app_data_dir().map(|d| d.join("spotify_oauth.enc"))
+}
+
+/// Persisted Spotify OAuth bearer + refresh token for Free & Premium playlist sync.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredSpotifyOAuth {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at_epoch_secs: i64,
 }
 
 struct OneNonce(Option<[u8; NONCE_LEN]>);
@@ -51,14 +64,7 @@ fn derive_storage_key() -> [u8; 32] {
     key
 }
 
-/// Encrypts an `sp_dc` cookie string and saves it to ~/.local/share/echovena/credentials.enc
-pub fn save_encrypted_sp_dc(sp_dc: &str) -> Result<()> {
-    let path = credentials_path().context("failed to resolve credentials.enc path")?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed creating directory {}", parent.display()))?;
-    }
-
+fn encrypt_bytes(plaintext: &[u8]) -> Result<Vec<u8>> {
     let key_bytes = derive_storage_key();
     let unbound_key = UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
         .map_err(|_| anyhow!("failed initializing chacha20 unbound key"))?;
@@ -71,32 +77,17 @@ pub fn save_encrypted_sp_dc(sp_dc: &str) -> Result<()> {
     let nonce_seq = OneNonce(Some(nonce_bytes));
     let mut sealing_key = SealingKey::new(unbound_key, nonce_seq);
 
-    let mut in_out = sp_dc.as_bytes().to_vec();
+    let mut in_out = plaintext.to_vec();
     sealing_key
         .seal_in_place_append_tag(Aad::empty(), &mut in_out)
-        .map_err(|_| anyhow!("failed sealing sp_dc ciphertext"))?;
+        .map_err(|_| anyhow!("failed sealing credentials ciphertext"))?;
 
     let mut payload = nonce_bytes.to_vec();
     payload.extend_from_slice(&in_out);
-
-    fs::write(&path, payload)
-        .with_context(|| format!("failed writing credentials to {}", path.display()))?;
-    Ok(())
+    Ok(payload)
 }
 
-/// Loads and decrypts the `sp_dc` cookie from ~/.local/share/echovena/credentials.enc
-pub fn load_encrypted_sp_dc() -> Result<Option<String>> {
-    let Some(path) = credentials_path() else {
-        return Ok(None);
-    };
-
-    if !path.exists() {
-        return Ok(None);
-    }
-
-    let payload = fs::read(&path)
-        .with_context(|| format!("failed reading credentials from {}", path.display()))?;
-
+fn decrypt_bytes(payload: &[u8]) -> Result<Option<Vec<u8>>> {
     if payload.len() <= NONCE_LEN {
         return Ok(None);
     }
@@ -117,10 +108,91 @@ pub fn load_encrypted_sp_dc() -> Result<Option<String>> {
         .open_in_place(Aad::empty(), &mut in_out)
         .map_err(|_| anyhow!("failed decrypting credentials ciphertext"))?;
 
-    let sp_dc = String::from_utf8(plaintext.to_vec())
+    Ok(Some(plaintext.to_vec()))
+}
+
+/// Encrypts an `sp_dc` cookie string and saves it to ~/.local/share/echovena/credentials.enc
+pub fn save_encrypted_sp_dc(sp_dc: &str) -> Result<()> {
+    let path = credentials_path().context("failed to resolve credentials.enc path")?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed creating directory {}", parent.display()))?;
+    }
+    let payload = encrypt_bytes(sp_dc.as_bytes())?;
+    fs::write(&path, payload)
+        .with_context(|| format!("failed writing credentials to {}", path.display()))?;
+    Ok(())
+}
+
+/// Loads and decrypts the `sp_dc` cookie from ~/.local/share/echovena/credentials.enc
+pub fn load_encrypted_sp_dc() -> Result<Option<String>> {
+    let Some(path) = credentials_path() else {
+        return Ok(None);
+    };
+
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    let payload = fs::read(&path)
+        .with_context(|| format!("failed reading credentials from {}", path.display()))?;
+    let Some(plaintext) = decrypt_bytes(&payload)? else {
+        return Ok(None);
+    };
+
+    let sp_dc = String::from_utf8(plaintext)
         .context("credentials plaintext is not valid utf-8")?;
 
     Ok(Some(sp_dc))
+}
+
+/// Encrypts and persists Spotify OAuth access/refresh tokens to ~/.local/share/echovena/spotify_oauth.enc
+pub fn save_encrypted_spotify_oauth(oauth: &StoredSpotifyOAuth) -> Result<()> {
+    let path = spotify_oauth_path().context("failed to resolve spotify_oauth.enc path")?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed creating directory {}", parent.display()))?;
+    }
+    let json = serde_json::to_vec(oauth).context("failed serializing spotify oauth token")?;
+    let payload = encrypt_bytes(&json)?;
+    fs::write(&path, payload)
+        .with_context(|| format!("failed writing spotify oauth to {}", path.display()))?;
+    Ok(())
+}
+
+/// Loads and decrypts persisted Spotify OAuth tokens if present.
+pub fn load_encrypted_spotify_oauth() -> Result<Option<StoredSpotifyOAuth>> {
+    let Some(path) = spotify_oauth_path() else {
+        return Ok(None);
+    };
+    if !path.exists() {
+        return Ok(None);
+    }
+    let payload = fs::read(&path)
+        .with_context(|| format!("failed reading spotify oauth from {}", path.display()))?;
+    let Some(plaintext) = decrypt_bytes(&payload)? else {
+        return Ok(None);
+    };
+    let oauth: StoredSpotifyOAuth = serde_json::from_slice(&plaintext)
+        .context("failed parsing decrypted spotify oauth json")?;
+    Ok(Some(oauth))
+}
+
+/// Removes persisted Spotify OAuth tokens from disk.
+#[allow(dead_code)]
+pub fn clear_encrypted_spotify_oauth() -> Result<()> {
+    if let Some(path) = spotify_oauth_path() {
+        if path.exists() {
+            fs::remove_file(&path)
+                .with_context(|| format!("failed deleting {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns true if a Spotify OAuth token file is saved on disk.
+pub fn has_saved_spotify_oauth() -> bool {
+    spotify_oauth_path().is_some_and(|p| p.exists())
 }
 
 /// Resolves the active `sp_dc` cookie either from env variable or from local encrypted storage
@@ -206,223 +278,19 @@ impl SpotifyCookieSync {
     /// Fetches the user's Liked Songs library
     pub async fn fetch_liked_songs(&self) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
         let token = self.exchange_token().await?;
-        let playlist_id = "spotify:personal:liked_songs".to_string();
-
-        let mut tracks = Vec::new();
-        let mut offset = 0;
-        let limit = 50;
-        let mut total = 0;
-
-        loop {
-            let url = format!("{}/me/tracks?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
-
-            let resp = self
-                .client
-                .get(&url)
-                .headers(Self::auth_headers(&token.access_token))
-                .send()
-                .await
-                .context("failed querying /me/tracks endpoint")?;
-
-            if !resp.status().is_success() {
-                break;
-            }
-
-            let page: SavedTracksPage = resp
-                .json()
-                .await
-                .context("failed parsing /me/tracks page json")?;
-
-            total = page.total;
-            let page_items_count = page.items.len();
-
-            for item in page.items {
-                let Some(track) = item.track else { continue };
-                if track.id.is_empty() {
-                    continue;
-                }
-
-                let artists = track
-                    .artists
-                    .iter()
-                    .map(|a| a.name.clone())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let cover_art = track
-                    .album
-                    .as_ref()
-                    .and_then(|a| a.images.first().map(|img| img.url.clone()));
-                let album_name = track.album.as_ref().map(|a| a.name.clone());
-                let isrc = track.external_ids.and_then(|ids| ids.isrc);
-
-                tracks.push(PlaylistTrack {
-                    playlist_id: playlist_id.clone(),
-                    position: tracks.len() as i64,
-                    source_track_id: format!("spotify:track:{}", track.id),
-                    raw_title: track.name.clone(),
-                    clean_title: track.name,
-                    artist: artists,
-                    album: album_name,
-                    duration_ms: track.duration_ms,
-                    isrc,
-                    cover_art_url: cover_art,
-                });
-            }
-
-            offset += page_items_count;
-            if page_items_count < limit || offset >= total {
-                break;
-            }
-        }
-
-        let playlist_record = ImportedPlaylist {
-            id: playlist_id,
-            platform: "spotify".to_string(),
-            title: "Liked Songs".to_string(),
-            author: Some("Personal Library".to_string()),
-            source_url: "https://open.spotify.com/collection/tracks".to_string(),
-            cover_art_url: None,
-            snapshot_id: None,
-            track_count: total as i64,
-            last_synced_at: Utc::now().timestamp(),
-        };
-
-        Ok((playlist_record, tracks))
+        fetch_liked_songs_with_token(&self.client, &token.access_token).await
     }
 
     /// Fetches all playlists owned or followed by the user
     pub async fn fetch_user_playlists(&self) -> Result<Vec<ImportedPlaylist>> {
         let token = self.exchange_token().await?;
-        let mut playlists = Vec::new();
-        let mut offset = 0;
-        let limit = 50;
-
-        loop {
-            let url = format!("{}/me/playlists?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
-
-            let resp = self
-                .client
-                .get(&url)
-                .headers(Self::auth_headers(&token.access_token))
-                .send()
-                .await
-                .context("failed querying /me/playlists endpoint")?;
-
-            if !resp.status().is_success() {
-                break;
-            }
-
-            let page: UserPlaylistsPage = resp
-                .json()
-                .await
-                .context("failed parsing /me/playlists page json")?;
-
-            let page_items_count = page.items.len();
-            for pl in page.items {
-                let cover_art = pl.images.first().map(|img| img.url.clone());
-                let author = pl.owner.map(|o| o.display_name.unwrap_or(o.id));
-
-                playlists.push(ImportedPlaylist {
-                    id: format!("spotify:playlist:{}", pl.id),
-                    platform: "spotify".to_string(),
-                    title: pl.name,
-                    author,
-                    source_url: format!("https://open.spotify.com/playlist/{}", pl.id),
-                    cover_art_url: cover_art,
-                    snapshot_id: Some(pl.snapshot_id),
-                    track_count: pl.tracks.total as i64,
-                    last_synced_at: Utc::now().timestamp(),
-                });
-            }
-
-            offset += page_items_count;
-            if page_items_count < limit || offset >= page.total {
-                break;
-            }
-        }
-
-        Ok(playlists)
+        fetch_user_playlists_with_token(&self.client, &token.access_token).await
     }
 
     /// Fetches all tracks for a specific Spotify playlist
     pub async fn fetch_playlist_tracks(&self, raw_playlist_id: &str) -> Result<Vec<PlaylistTrack>> {
-        let clean_id = raw_playlist_id
-            .strip_prefix("spotify:playlist:")
-            .unwrap_or(raw_playlist_id);
-
         let token = self.exchange_token().await?;
-        let canonical_pl_id = format!("spotify:playlist:{}", clean_id);
-
-        let mut tracks = Vec::new();
-        let mut offset = 0;
-        let limit = 100;
-
-        loop {
-            let url = format!(
-                "{}/playlists/{}/tracks?limit={}&offset={}",
-                SPOTIFY_API_BASE, clean_id, limit, offset
-            );
-
-            let resp = self
-                .client
-                .get(&url)
-                .headers(Self::auth_headers(&token.access_token))
-                .send()
-                .await
-                .context("failed querying /playlists/{id}/tracks endpoint")?;
-
-            if !resp.status().is_success() {
-                break;
-            }
-
-            let page: SavedTracksPage = resp
-                .json()
-                .await
-                .context("failed parsing playlist tracks page json")?;
-
-            let total = page.total;
-            let page_items_count = page.items.len();
-
-            for item in page.items {
-                let Some(track) = item.track else { continue };
-                if track.id.is_empty() {
-                    continue;
-                }
-
-                let artists = track
-                    .artists
-                    .iter()
-                    .map(|a| a.name.clone())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let cover_art = track
-                    .album
-                    .as_ref()
-                    .and_then(|a| a.images.first().map(|img| img.url.clone()));
-                let album_name = track.album.as_ref().map(|a| a.name.clone());
-                let isrc = track.external_ids.and_then(|ids| ids.isrc);
-
-                tracks.push(PlaylistTrack {
-                    playlist_id: canonical_pl_id.clone(),
-                    position: tracks.len() as i64,
-                    source_track_id: format!("spotify:track:{}", track.id),
-                    raw_title: track.name.clone(),
-                    clean_title: track.name,
-                    artist: artists,
-                    album: album_name,
-                    duration_ms: track.duration_ms,
-                    isrc,
-                    cover_art_url: cover_art,
-                });
-            }
-
-            offset += page_items_count;
-            if page_items_count < limit || offset >= total {
-                break;
-            }
-        }
-
-        Ok(tracks)
+        fetch_playlist_tracks_with_token(&self.client, &token.access_token, raw_playlist_id).await
     }
 
     /// Synchronizes personal library (Liked Songs) and user playlists into local SQLite
@@ -449,6 +317,234 @@ impl SpotifyCookieSync {
 
         Ok((1 + pl_count, total_tracks))
     }
+}
+
+/// Spotify Web API playlist/library sync using an OAuth Bearer access token
+/// (works for both Free and Premium Spotify accounts).
+#[derive(Clone)]
+pub struct SpotifyBearerSync {
+    client: reqwest::Client,
+    access_token: String,
+}
+
+impl SpotifyBearerSync {
+    pub fn new(access_token: String) -> Self {
+        Self {
+            client: reqwest::Client::builder().build().unwrap(),
+            access_token,
+        }
+    }
+
+    pub async fn fetch_liked_songs(&self) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
+        fetch_liked_songs_with_token(&self.client, &self.access_token).await
+    }
+
+    pub async fn fetch_user_playlists(&self) -> Result<Vec<ImportedPlaylist>> {
+        fetch_user_playlists_with_token(&self.client, &self.access_token).await
+    }
+
+    pub async fn fetch_playlist_tracks(&self, raw_playlist_id: &str) -> Result<Vec<PlaylistTrack>> {
+        fetch_playlist_tracks_with_token(&self.client, &self.access_token, raw_playlist_id).await
+    }
+}
+
+async fn fetch_liked_songs_with_token(
+    client: &reqwest::Client,
+    access_token: &str,
+) -> Result<(ImportedPlaylist, Vec<PlaylistTrack>)> {
+    let playlist_id = "spotify:personal:liked_songs".to_string();
+    let mut tracks = Vec::new();
+    let mut offset = 0;
+    let limit = 50;
+
+    let total = loop {
+        let url = format!("{}/me/tracks?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
+        let resp = client
+            .get(&url)
+            .headers(SpotifyCookieSync::auth_headers(access_token))
+            .send()
+            .await
+            .context("failed querying /me/tracks endpoint")?;
+
+        if !resp.status().is_success() {
+            return Err(anyhow!("spotify /me/tracks returned HTTP {}", resp.status()));
+        }
+
+        let page: SavedTracksPage = resp
+            .json()
+            .await
+            .context("failed parsing /me/tracks page json")?;
+
+        let page_total = page.total;
+        let page_items_count = page.items.len();
+
+        for item in page.items {
+            let Some(track) = item.track else { continue };
+            if track.id.is_empty() {
+                continue;
+            }
+            let artists = track.artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
+            let cover_art = track.album.as_ref().and_then(|a| a.images.first().map(|img| img.url.clone()));
+            let album_name = track.album.as_ref().map(|a| a.name.clone());
+            let isrc = track.external_ids.and_then(|ids| ids.isrc);
+            tracks.push(PlaylistTrack {
+                playlist_id: playlist_id.clone(),
+                position: tracks.len() as i64,
+                source_track_id: format!("spotify:track:{}", track.id),
+                raw_title: track.name.clone(),
+                clean_title: track.name,
+                artist: artists,
+                album: album_name,
+                duration_ms: track.duration_ms,
+                isrc,
+                cover_art_url: cover_art,
+            });
+        }
+
+        offset += page_items_count;
+        if page_items_count < limit || offset >= page_total {
+            break page_total;
+        }
+    };
+
+    let playlist_record = ImportedPlaylist {
+        id: playlist_id,
+        platform: "spotify".to_string(),
+        title: "Liked Songs".to_string(),
+        author: Some("Personal Library".to_string()),
+        source_url: "https://open.spotify.com/collection/tracks".to_string(),
+        cover_art_url: None,
+        snapshot_id: None,
+        track_count: total as i64,
+        last_synced_at: Utc::now().timestamp(),
+    };
+    Ok((playlist_record, tracks))
+}
+
+async fn fetch_user_playlists_with_token(
+    client: &reqwest::Client,
+    access_token: &str,
+) -> Result<Vec<ImportedPlaylist>> {
+    let mut playlists = Vec::new();
+    let mut offset = 0;
+    let limit = 50;
+
+    loop {
+        let url = format!("{}/me/playlists?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
+        let resp = client
+            .get(&url)
+            .headers(SpotifyCookieSync::auth_headers(access_token))
+            .send()
+            .await
+            .context("failed querying /me/playlists endpoint")?;
+
+        if !resp.status().is_success() {
+            return Err(anyhow!("spotify /me/playlists returned HTTP {}", resp.status()));
+        }
+
+        let page: UserPlaylistsPage = resp
+            .json()
+            .await
+            .context("failed parsing /me/playlists page json")?;
+
+        let page_items_count = page.items.len();
+        for pl in page.items {
+            let cover_art = pl.images.first().map(|img| img.url.clone());
+            let author = pl.owner.map(|o| o.display_name.unwrap_or(o.id));
+            playlists.push(ImportedPlaylist {
+                id: format!("spotify:playlist:{}", pl.id),
+                platform: "spotify".to_string(),
+                title: pl.name,
+                author,
+                source_url: format!("https://open.spotify.com/playlist/{}", pl.id),
+                cover_art_url: cover_art,
+                snapshot_id: Some(pl.snapshot_id),
+                track_count: pl.tracks.total as i64,
+                last_synced_at: Utc::now().timestamp(),
+            });
+        }
+
+        offset += page_items_count;
+        if page_items_count < limit || offset >= page.total {
+            break;
+        }
+    }
+
+    Ok(playlists)
+}
+
+async fn fetch_playlist_tracks_with_token(
+    client: &reqwest::Client,
+    access_token: &str,
+    raw_playlist_id: &str,
+) -> Result<Vec<PlaylistTrack>> {
+    let clean_id = raw_playlist_id
+        .strip_prefix("spotify:playlist:")
+        .unwrap_or(raw_playlist_id);
+    let canonical_pl_id = format!("spotify:playlist:{}", clean_id);
+
+    let mut tracks = Vec::new();
+    let mut offset = 0;
+    let limit = 100;
+
+    loop {
+        let url = format!(
+            "{}/playlists/{}/tracks?limit={}&offset={}",
+            SPOTIFY_API_BASE, clean_id, limit, offset
+        );
+        let resp = client
+            .get(&url)
+            .headers(SpotifyCookieSync::auth_headers(access_token))
+            .send()
+            .await
+            .context("failed querying /playlists/{id}/tracks endpoint")?;
+
+        if !resp.status().is_success() {
+            return Err(anyhow!(
+                "spotify /playlists/{}/tracks returned HTTP {}",
+                clean_id,
+                resp.status()
+            ));
+        }
+
+        let page: SavedTracksPage = resp
+            .json()
+            .await
+            .context("failed parsing playlist tracks page json")?;
+
+        let total = page.total;
+        let page_items_count = page.items.len();
+
+        for item in page.items {
+            let Some(track) = item.track else { continue };
+            if track.id.is_empty() {
+                continue;
+            }
+            let artists = track.artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
+            let cover_art = track.album.as_ref().and_then(|a| a.images.first().map(|img| img.url.clone()));
+            let album_name = track.album.as_ref().map(|a| a.name.clone());
+            let isrc = track.external_ids.and_then(|ids| ids.isrc);
+            tracks.push(PlaylistTrack {
+                playlist_id: canonical_pl_id.clone(),
+                position: tracks.len() as i64,
+                source_track_id: format!("spotify:track:{}", track.id),
+                raw_title: track.name.clone(),
+                clean_title: track.name,
+                artist: artists,
+                album: album_name,
+                duration_ms: track.duration_ms,
+                isrc,
+                cover_art_url: cover_art,
+            });
+        }
+
+        offset += page_items_count;
+        if page_items_count < limit || offset >= total {
+            break;
+        }
+    }
+
+    Ok(tracks)
 }
 
 // Internal DTOs
@@ -577,5 +673,18 @@ mod tests {
 
         let decrypted_str = String::from_utf8(decrypted.to_vec()).unwrap();
         assert_eq!(decrypted_str, test_sp_dc);
+    }
+
+    #[test]
+    fn test_spotify_oauth_encryption_roundtrip() {
+        let oauth = StoredSpotifyOAuth {
+            access_token: "BQA_test_access_token".to_string(),
+            refresh_token: "AQA_test_refresh_token".to_string(),
+            expires_at_epoch_secs: 1_900_000_000,
+        };
+        let encoded = encrypt_bytes(&serde_json::to_vec(&oauth).unwrap()).unwrap();
+        let decoded = decrypt_bytes(&encoded).unwrap().unwrap();
+        let parsed: StoredSpotifyOAuth = serde_json::from_slice(&decoded).unwrap();
+        assert_eq!(parsed, oauth);
     }
 }

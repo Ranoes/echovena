@@ -16,7 +16,7 @@ pub fn draw_playlist_sync(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     current_route.hovered_block == ActiveBlock::PlaylistSync,
   );
   let [settings_area, playlists_area, help_area] = layout_chunk.layout(&Layout::vertical([
-    Constraint::Length(8),
+    Constraint::Length(9),
     Constraint::Min(6),
     Constraint::Length(1),
   ]));
@@ -33,60 +33,81 @@ pub fn draw_playlist_sync(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
 
 fn draw_sync_settings(f: &mut Frame<'_>, app: &App, area: Rect, highlight_state: (bool, bool)) {
   let theme = app.user_config.theme;
-  let spotify_connected = crate::sources::sync::auth::SpotifyAuthHandler::resolve_sp_dc().is_some();
+  let oauth_connected = app.spotify_connected
+    || crate::sources::lossless_relay::spotify_cookie_sync::has_saved_spotify_oauth();
+  let sp_dc_connected = crate::sources::sync::auth::SpotifyAuthHandler::resolve_sp_dc().is_some();
   let youtube_connected = crate::sources::sync::auth::YouTubeAuthHandler::has_auth();
   let sync_in_flight = app.playlist_sync_in_flight();
 
-  let spotify_spans = if spotify_connected {
+  let oauth_spans = if oauth_connected {
     vec![
-      Span::styled("  ● Spotify:   ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
-      Span::styled("CONNECTED (sp_dc authenticated)    ", Style::default().fg(theme.text.into())),
-      Span::styled("[Key C] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("  ● Spotify OAuth: ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("CONNECTED (Free & Premium sync)    ", Style::default().fg(theme.text.into())),
+      Span::styled("[a] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("Re-login via Browser", Style::default().fg(theme.inactive.into())),
+    ]
+  } else {
+    vec![
+      Span::styled("  ○ Spotify OAuth: ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("NOT CONNECTED (Recommended)        ", Style::default().fg(theme.inactive.into())),
+      Span::styled("[a] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("Login Spotify Account (Browser OAuth)", Style::default().fg(theme.text.into()).add_modifier(Modifier::BOLD)),
+    ]
+  };
+
+  let spotify_spans = if sp_dc_connected {
+    vec![
+      Span::styled("  ● Spotify sp_dc: ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("SAVED (legacy fallback)            ", Style::default().fg(theme.text.into())),
+      Span::styled("[c] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
       Span::styled("Update sp_dc Cookie", Style::default().fg(theme.inactive.into())),
     ]
   } else {
     vec![
-      Span::styled("  ○ Spotify:   ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
-      Span::styled("NOT CONFIGURED                     ", Style::default().fg(theme.inactive.into())),
-      Span::styled("[Key C] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
-      Span::styled("Set sp_dc Cookie (Required for Spotify Sync)", Style::default().fg(theme.hint.into())),
+      Span::styled("  ○ Spotify sp_dc: ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("NOT SET (optional fallback)        ", Style::default().fg(theme.inactive.into())),
+      Span::styled("[c] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("Set sp_dc Cookie", Style::default().fg(theme.hint.into())),
     ]
   };
 
   let youtube_spans = if youtube_connected {
     vec![
-      Span::styled("  ● YouTube:   ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("  ● YouTube:       ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
       Span::styled("CONNECTED (cookies active)         ", Style::default().fg(theme.text.into())),
-      Span::styled("[Key Y] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("[y] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
       Span::styled("Update YouTube Cookies", Style::default().fg(theme.inactive.into())),
     ]
   } else {
     vec![
-      Span::styled("  ○ YouTube:   ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("  ○ YouTube:       ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
       Span::styled("NOT CONFIGURED                     ", Style::default().fg(theme.inactive.into())),
-      Span::styled("[Key Y] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
-      Span::styled("Set cookies.txt (Optional for Private Playlists)", Style::default().fg(theme.hint.into())),
+      Span::styled("[y] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("Set cookies.txt (Optional for Private)", Style::default().fg(theme.hint.into())),
     ]
   };
 
   let sync_status_spans = if sync_in_flight {
     vec![
-      Span::styled("  ⟳ Sync Engine: ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("  ⟳ Sync Engine:   ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
       Span::styled("SYNCING IN BACKGROUND...           ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
-      Span::styled("[Key s / Enter] ", Style::default().fg(theme.text.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("[s / Enter] ", Style::default().fg(theme.text.into()).add_modifier(Modifier::BOLD)),
       Span::styled("Trigger Sync", Style::default().fg(theme.inactive.into())),
     ]
   } else {
     vec![
-      Span::styled("  ✔ Sync Engine: ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
-      Span::styled("Ready (Bidirectional Sync Active)  ", Style::default().fg(theme.text.into())),
-      Span::styled("[Key s / Enter] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
-      Span::styled("Run Full Bidirectional Sync Now", Style::default().fg(theme.text.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("  ✔ Sync Engine:   ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("Ready (OAuth -> SQLite Cache)      ", Style::default().fg(theme.text.into())),
+      Span::styled("[s / Enter] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("Sync All   ", Style::default().fg(theme.text.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("[I] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)),
+      Span::styled("Import URL", Style::default().fg(theme.text.into())),
     ]
   };
 
   let content = vec![
     Line::from(""),
+    Line::from(oauth_spans),
     Line::from(spotify_spans),
     Line::from(youtube_spans),
     Line::from(sync_status_spans),
@@ -134,18 +155,23 @@ fn draw_synced_playlists(f: &mut Frame<'_>, app: &App, area: Rect, highlight_sta
       ]),
       Line::from(vec![
         Span::styled("  • Press ", Style::default().fg(theme.inactive.into())),
-        Span::styled("[C]", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
-        Span::styled(" to configure your Spotify sp_dc authentication cookie.", Style::default().fg(theme.text.into())),
+        Span::styled("[a]", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
+        Span::styled(" to log in to your Spotify account via Browser OAuth (Free & Premium).", Style::default().fg(theme.text.into())),
       ]),
       Line::from(vec![
         Span::styled("  • Press ", Style::default().fg(theme.inactive.into())),
-        Span::styled("[Y]", Style::default().fg(theme.error_text.into()).add_modifier(Modifier::BOLD)),
+        Span::styled("[c]", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
+        Span::styled(" to configure an optional Spotify sp_dc cookie fallback.", Style::default().fg(theme.text.into())),
+      ]),
+      Line::from(vec![
+        Span::styled("  • Press ", Style::default().fg(theme.inactive.into())),
+        Span::styled("[y]", Style::default().fg(theme.error_text.into()).add_modifier(Modifier::BOLD)),
         Span::styled(" to configure your YouTube Netscape cookies.", Style::default().fg(theme.text.into())),
       ]),
       Line::from(vec![
         Span::styled("  • Press ", Style::default().fg(theme.inactive.into())),
-        Span::styled("[U]", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
-        Span::styled(" anywhere to paste and import any Spotify or YouTube URL directly.", Style::default().fg(theme.text.into())),
+        Span::styled("[I]", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)),
+        Span::styled(" anywhere to paste and import any public Spotify or YouTube URL (no login needed).", Style::default().fg(theme.text.into())),
       ]),
     ];
 
@@ -233,16 +259,18 @@ fn draw_help_bar(f: &mut Frame<'_>, app: &App, area: Rect) {
   let label = |text: &'static str| Span::styled(text, Style::default().fg(theme.inactive.into()));
 
   let line = Line::from(vec![
+    hint_span("a", theme),
+    label(" Login Spotify   "),
+    hint_span("I", theme),
+    label(" Import URL   "),
     hint_span("s/Enter", theme),
     label(" Sync Now   "),
-    hint_span("C", theme),
-    label(" Spotify sp_dc   "),
-    hint_span("Y", theme),
-    label(" YouTube Cookies   "),
+    hint_span("c", theme),
+    label(" sp_dc   "),
+    hint_span("y", theme),
+    label(" YT Cookies   "),
     hint_span("D", theme),
     label(" Delete   "),
-    hint_span("↑/↓", theme),
-    label(" Select   "),
     hint_span("←", theme),
     label(" Back"),
   ]);

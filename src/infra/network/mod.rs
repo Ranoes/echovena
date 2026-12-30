@@ -1439,15 +1439,23 @@ impl Network {
       let login_app = Arc::clone(&self.app);
       tokio::spawn(async move {
         let finished = async {
-          let credentials = pending.finish().await?;
-          session::log_in(credentials)
-            .await
-            .map_err(|reason| anyhow::anyhow!(reason.message()))
+          let credentials = pending.finish_oauth().await?;
+          match session::log_in(credentials).await {
+            Ok(()) => Ok(true),
+            Err(session::Unavailable::NotPremium) => Ok(false),
+            Err(reason) => Err(anyhow::anyhow!(reason.message())),
+          }
         };
         let outcome = tokio::time::timeout(LOGIN_TIMEOUT, finished).await;
         let strings = crate::infra::app_strings(&login_app).await;
         let event = match outcome {
-          Ok(Ok(())) => IoEvent::CompleteSpotifyLogin,
+          Ok(Ok(true)) => IoEvent::CompleteSpotifyLogin,
+          Ok(Ok(false)) => {
+            crate::sources::sync::worker::SyncWorker::spawn_background_sync(Arc::clone(&login_app));
+            IoEvent::CancelSpotifyLogin(
+              "Spotify OAuth connected (Free account) — importing your playlists into EchoVena! (Native audio needs Premium)".to_string(),
+            )
+          }
           Ok(Err(e)) => {
             IoEvent::CancelSpotifyLogin(strings.status.infra.spotify_login_failed(&e.to_string()))
           }
@@ -1499,6 +1507,7 @@ impl Network {
         app.fetch_discover();
       }
     }
+    crate::sources::sync::worker::SyncWorker::spawn_background_sync(Arc::clone(&self.app));
     self
       .show_status_message(
         self

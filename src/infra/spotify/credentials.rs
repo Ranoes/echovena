@@ -8,13 +8,17 @@ use log::{info, warn};
 use std::path::{Path, PathBuf};
 
 /// OAuth scopes required for streaming (based on spotify-player)
-pub(crate) const STREAMING_SCOPES: [&str; 6] = [
+pub(crate) const STREAMING_SCOPES: [&str; 10] = [
   "streaming",
   "user-read-playback-state",
   "user-modify-playback-state",
   "user-read-currently-playing",
   "user-library-read",
   "user-read-private",
+  "playlist-read-private",
+  "playlist-read-collaborative",
+  "playlist-modify-public",
+  "playlist-modify-private",
 ];
 
 /// Spotify's desktop client id, librespot's `KEYMASTER_CLIENT_ID`: Spotify
@@ -46,6 +50,56 @@ impl PendingLogin {
       .map_err(|e| anyhow!("Spotify login failed: {e}"))?;
     Ok(Credentials::with_access_token(token.access_token))
   }
+
+  /// Waits for approval, persists encrypted OAuth tokens for Free & Premium sync, and returns Credentials.
+  pub async fn finish_oauth(self) -> Result<Credentials> {
+    let token = self
+      .client
+      .poll_for_token_async(&self.authorization)
+      .await
+      .map_err(|e| anyhow!("Spotify login failed: {e}"))?;
+    persist_oauth_token(&token);
+    Ok(Credentials::with_access_token(token.access_token))
+  }
+}
+
+fn persist_oauth_token(token: &librespot_oauth::OAuthToken) {
+  let remaining = token
+    .expires_at
+    .saturating_duration_since(std::time::Instant::now())
+    .as_secs() as i64;
+  let stored = crate::sources::lossless_relay::spotify_cookie_sync::StoredSpotifyOAuth {
+    access_token: token.access_token.clone(),
+    refresh_token: token.refresh_token.clone(),
+    expires_at_epoch_secs: chrono::Utc::now().timestamp() + remaining,
+  };
+  if let Err(e) = crate::sources::lossless_relay::spotify_cookie_sync::save_encrypted_spotify_oauth(&stored) {
+    warn!("Failed to persist encrypted Spotify OAuth token: {e:#}");
+  }
+}
+
+/// Returns a fresh Spotify OAuth access token (refreshing via refresh_token when near expiry).
+pub async fn refresh_saved_spotify_oauth() -> Result<Option<String>> {
+  use crate::sources::lossless_relay::spotify_cookie_sync::load_encrypted_spotify_oauth;
+  let Some(stored) = load_encrypted_spotify_oauth()? else {
+    return Ok(None);
+  };
+  let now = chrono::Utc::now().timestamp();
+  if !stored.access_token.is_empty() && stored.expires_at_epoch_secs > now + 120 {
+    return Ok(Some(stored.access_token));
+  }
+  if stored.refresh_token.is_empty() {
+    return Ok(None);
+  }
+  let client = DeviceAuthClientBuilder::new(SPOTIFY_PLAYER_CLIENT_ID, STREAMING_SCOPES.to_vec())
+    .build()
+    .map_err(|e| anyhow!("Spotify OAuth refresh unavailable: {e}"))?;
+  let refreshed = client
+    .refresh_token_async(&stored.refresh_token)
+    .await
+    .map_err(|e| anyhow!("Spotify OAuth refresh failed: {e}"))?;
+  persist_oauth_token(&refreshed);
+  Ok(Some(refreshed.access_token))
 }
 
 /// Asks Spotify for a pairing code. Nothing listens on a port.
