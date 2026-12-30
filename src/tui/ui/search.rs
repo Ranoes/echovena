@@ -582,7 +582,7 @@ fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
         let badge = if is_catalog {
           "[MORNYE • Enter: Download & Play]"
         } else {
-          "[FLAC • Server]"
+          "[FLAC] [Server]"
         };
         let marker = if playing_uri.as_deref().is_some_and(|u| track.uri.as_deref() == Some(u)) {
           "▶ "

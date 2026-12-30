@@ -608,7 +608,7 @@ impl LibraryTarget {
       LibraryTarget::Albums => sidebar.albums,
       LibraryTarget::Artists => sidebar.artists,
       LibraryTarget::Podcasts => sidebar.podcasts,
-      LibraryTarget::LocalFiles => sidebar.local_files,
+      LibraryTarget::LocalFiles => strings.screens.local_files,
       LibraryTarget::AiDj => sidebar.ai_dj,
       LibraryTarget::SearchResults => sidebar.search_results,
       LibraryTarget::Playlists => sidebar.playlists,
