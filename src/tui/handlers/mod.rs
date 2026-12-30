@@ -178,6 +178,16 @@ pub fn handle_app(key: Key, app: &mut App) {
         app.view.karaoke_show_romanization = app.view.karaoke_display_mode != crate::core::app::LyricsDisplayMode::Original;
         app.set_status_message(format!("Lyrics Mode: {}", app.view.karaoke_display_mode.label()), 3);
       }
+      Key::Char('P') => {
+        app.view.karaoke_provider_index =
+          (app.view.karaoke_provider_index + 1) % crate::core::app::LYRIC_PROVIDERS.len();
+        let provider_name = crate::core::app::LYRIC_PROVIDERS[app.view.karaoke_provider_index];
+        app.set_status_message(
+          format!("Switched Lyric Provider to {} — re-fetching...", provider_name),
+          4,
+        );
+        app.dispatch(crate::infra::network::IoEvent::RefetchKaraokeLyrics { force: true });
+      }
       Key::Ctrl('r') => {
         app.set_status_message("Re-fetching lyrics via auto waterfall...".to_string(), 4);
         app.dispatch(crate::infra::network::IoEvent::RefetchKaraokeLyrics { force: true });
@@ -618,6 +628,12 @@ pub fn handle_app(key: Key, app: &mut App) {
       app.apply(Action::NextTrack);
     }
     _ if key == app.user_config.keys.previous_track => {
+      app.apply(Action::PreviousTrack);
+    }
+    Key::Char('p')
+      if !is_input_mode(app)
+        && app.get_current_route().active_block != ActiveBlock::LyricsView =>
+    {
       if let Some(clip) = app.get_clipboard_text() {
         let trimmed = clip.trim_matches(|c| c == '\r' || c == '\n').to_string();
         if trimmed.starts_with("http://")
@@ -633,7 +649,7 @@ pub fn handle_app(key: Key, app: &mut App) {
           return;
         }
       }
-      app.apply(Action::PreviousTrack);
+      handle_block_events(key, app);
     }
     Key::Ctrl('v') => {
       if is_input_mode(app) {
@@ -726,15 +742,6 @@ pub fn handle_app(key: Key, app: &mut App) {
         app.apply(Action::Navigate(NavTarget::MiniPlayer));
       }
     }
-    Key::Char('M') => {
-      if is_input_mode(app) {
-        handle_block_events(key, app);
-      } else if app.get_current_route().active_block == ActiveBlock::MiniPlayer {
-        app.pop_navigation_stack();
-      } else {
-        app.apply(Action::Navigate(NavTarget::MiniPlayer));
-      }
-    }
     #[cfg(feature = "cover-art")]
     _ if key == app.user_config.keys.cover_art_view || key == Key::Char('N') => {
       if is_input_mode(app) {
@@ -776,13 +783,6 @@ pub fn handle_app(key: Key, app: &mut App) {
         app.view.relay_status_visible = !app.view.relay_status_visible;
       }
     }
-    Key::Char('i') => {
-      if is_input_mode(app) {
-        handle_block_events(key, app);
-      } else {
-        common_key_events::focus_sidebar(app);
-      }
-    }
     Key::Char('A') => {
       if is_input_mode(app) {
         handle_block_events(key, app);
@@ -822,16 +822,6 @@ pub fn handle_app(key: Key, app: &mut App) {
         } else {
           app.apply(Action::OpenAddTrackDialog);
         }
-      }
-    }
-    Key::Char('P') => {
-      if is_input_mode(app) {
-        handle_block_events(key, app);
-      } else {
-        app.view.karaoke_provider_index = (app.view.karaoke_provider_index + 1) % crate::core::app::LYRIC_PROVIDERS.len();
-        let provider_name = crate::core::app::LYRIC_PROVIDERS[app.view.karaoke_provider_index];
-        app.set_status_message(format!("Switched Lyric Provider to {} — re-fetching...", provider_name), 4);
-        app.dispatch(crate::infra::network::IoEvent::RefetchKaraokeLyrics { force: true });
       }
     }
     Key::Char('s') => {
@@ -880,7 +870,7 @@ pub fn handle_app(key: Key, app: &mut App) {
         app.apply(Action::GenerateRecap);
       }
     }
-    Key::Ctrl('r') | Key::Ctrl('R') => {
+    Key::Ctrl('s') => {
       if is_input_mode(app) {
         handle_block_events(key, app);
       } else {
@@ -2625,5 +2615,48 @@ mod tests {
     assert!(!app.view.relay_status_visible);
     let typed: String = app.view.input.iter().collect();
     assert_eq!(typed, "\\");
+  }
+
+  #[test]
+  fn test_karaoke_stage_shift_p_cycles_lyric_provider() {
+    let mut app = App::default();
+    app.view.karaoke_stage_visible = true;
+    let initial = app.view.karaoke_provider_index;
+
+    handle_app(Key::Char('P'), &mut app);
+
+    assert_eq!(
+      app.view.karaoke_provider_index,
+      (initial + 1) % crate::core::app::LYRIC_PROVIDERS.len()
+    );
+  }
+
+  #[test]
+  fn test_ctrl_s_dispatches_playlist_sync() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+
+    handle_app(Key::Ctrl('s'), &mut app);
+
+    assert!(rx.try_recv().is_ok(), "expected Ctrl+s to dispatch playlist sync event");
+  }
+
+  #[test]
+  fn test_miniplayer_respects_rebound_key_not_hardcoded_m() {
+    let mut app = App::default();
+    assert_eq!(app.user_config.keys.miniplayer_view, Key::Char('M'));
+
+    handle_app(Key::Char('M'), &mut app);
+    assert_eq!(app.get_current_route().active_block, ActiveBlock::MiniPlayer);
+
+    handle_app(Key::Char('M'), &mut app);
+    assert_ne!(app.get_current_route().active_block, ActiveBlock::MiniPlayer);
+
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut rebound_config = crate::core::user_config::UserConfig::new();
+    rebound_config.keys.miniplayer_view = Key::Alt('m');
+    let mut rebound_app = App::new(tx, rebound_config, None);
+    handle_app(Key::Char('M'), &mut rebound_app);
+    assert_ne!(rebound_app.get_current_route().active_block, ActiveBlock::MiniPlayer);
   }
 }

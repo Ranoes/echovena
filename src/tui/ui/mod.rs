@@ -75,10 +75,10 @@ pub fn draw_main_layout(f: &mut Frame<'_>, app: &App) {
   // Possibly draw sort menu
   draw_sort_menu(f, app);
 
-  // Possibly draw Relay Health modal (R key)
+  // Possibly draw Relay Health modal (\ / Alt+r)
   crate::ui::modals::relay_status::draw_relay_status_modal(f, app);
 
-  // Possibly draw URL Import modal (U key)
+  // Possibly draw URL Import modal (I key)
   crate::ui::modals::url_import::draw_url_import_modal(f, app);
   // Possibly draw Sync Auth modal (C / Y keys)
   crate::ui::modals::sync_auth::draw_sync_auth_modal(f, app);
@@ -87,7 +87,7 @@ pub fn draw_main_layout(f: &mut Frame<'_>, app: &App) {
   // Possibly draw Song List Artist/Album delete confirmation modal (x / d)
   draw_song_list_delete_confirm_modal(f, app);
 
-  // Possibly draw Full-Screen Karaoke Stage View (K key)
+  // Possibly draw Full-Screen Karaoke Stage View (T key)
   crate::ui::karaoke_view::draw_karaoke_stage_view(f, app);
 }
 
