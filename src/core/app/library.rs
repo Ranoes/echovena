@@ -12,6 +12,7 @@ pub(crate) fn library_row_requirements() -> &'static [(LibraryTarget, Requiremen
     (LibraryTarget::Settings, Requirement::None),
     #[cfg(feature = "local-files")]
     (LibraryTarget::LocalFiles, Requirement::None),
+    (LibraryTarget::PlaylistSync, Requirement::None),
     #[cfg(feature = "ai-dj")]
     (LibraryTarget::AiDj, Requirement::None),
   ]

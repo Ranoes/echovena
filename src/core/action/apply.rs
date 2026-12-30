@@ -106,9 +106,17 @@ impl App {
         crate::core::source::Source::AppleMusic => {
           self.browse_apple_music(crate::infra::apple_music::Browse::Search(query));
         }
-        // Spotify and Local both land on the Web API search, exactly like
-        // the search input's if-chain (which has no Local branch).
-        crate::core::source::Source::LosslessRelay | crate::core::source::Source::Spotify | crate::core::source::Source::Local => {
+        crate::core::source::Source::Local => {
+          self.set_status_message(
+            "Local PC mode scans your music folder — open Local Files from Quick Menu or press i to switch source.".to_string(),
+            5,
+          );
+          self.push_navigation_stack(
+            crate::core::app::RouteId::LocalBrowser,
+            crate::core::app::ActiveBlock::LocalBrowser,
+          );
+        }
+        crate::core::source::Source::LosslessRelay | crate::core::source::Source::Spotify => {
           let country = self.get_user_country();
           self.dispatch(IoEvent::GetSearchResults(query, country));
         }

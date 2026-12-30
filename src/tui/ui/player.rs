@@ -1763,24 +1763,39 @@ pub fn draw_device_list(f: &mut Frame<'_>, app: &App) {
     .iter()
     .map(|s| {
       let is_active = *s == app.active_source;
+      let st = super::util::source_theme(*s);
       let marker = if is_active { "●" } else { " " };
       let suffix = if is_active { " (Active Stream)" } else { "" };
-      let style = if is_active {
+      let badge_style = Style::default().fg(st.accent).add_modifier(Modifier::BOLD);
+      let name_style = if is_active {
         Style::default()
           .fg(app.user_config.theme.active.into())
           .add_modifier(app.user_config.behavior.emphasis(Modifier::BOLD))
       } else {
         app.user_config.theme.base_style()
       };
-      ListItem::new(Span::styled(
-        format!(
-          "{} {}{}",
-          marker,
-          app.strings().sidebar.source_label(*s),
-          suffix
+      let badge_span = if source_area.width >= 30 {
+        Span::styled(format!("{} ", st.badge), badge_style)
+      } else {
+        Span::raw("")
+      };
+      let desc_span = if source_area.width >= 48 {
+        Span::styled(
+          format!(" — {}", st.desc),
+          Style::default().fg(app.user_config.theme.inactive.into()),
+        )
+      } else {
+        Span::raw("")
+      };
+      ListItem::new(Line::from(vec![
+        Span::styled(format!("{} ", marker), name_style),
+        badge_span,
+        Span::styled(
+          format!("{}{}", app.strings().sidebar.source_label(*s), suffix),
+          name_style,
         ),
-        style,
-      ))
+        desc_span,
+      ]))
     })
     .collect();
   let mut source_state = ListState::default();

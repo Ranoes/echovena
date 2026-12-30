@@ -110,6 +110,9 @@ impl Source {
         if cfg!(feature = "subsonic") {
           out.push(Source::Subsonic);
         }
+        if cfg!(feature = "spotify-session") {
+          out.push(Source::Spotify);
+        }
         if cfg!(feature = "local-files") {
           out.push(Source::Local);
         }
@@ -288,6 +291,7 @@ mod tests {
     assert!(!picker.contains(&Source::LosslessRelay));
     assert_eq!(picker.contains(&Source::YouTube), cfg!(feature = "youtube"));
     assert_eq!(picker.contains(&Source::Subsonic), cfg!(feature = "subsonic"));
+    assert_eq!(picker.contains(&Source::Spotify), cfg!(feature = "spotify-session"));
     assert_eq!(picker.contains(&Source::Local), cfg!(feature = "local-files"));
     assert_eq!(picker.contains(&Source::Radio), cfg!(feature = "internet-radio"));
     assert_eq!(picker.contains(&Source::Qobuz), cfg!(feature = "qobuz"));

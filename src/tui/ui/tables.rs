@@ -272,6 +272,49 @@ fn episode_table_item(episode: &EpisodeInfo, columns: &[ResolvedColumn], app: &A
 /// Render the Local Files folder browser: a selectable list of folders (one per
 /// subdirectory of the configured music directory), each with its track count.
 pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
+  use ratatui::{
+    layout::{Constraint, Layout},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Paragraph},
+  };
+
+  let st = super::util::source_theme(crate::core::source::Source::Local);
+  let folder_hint = crate::core::paths::music_archive_dir()
+    .map(|p| p.display().to_string())
+    .unwrap_or_else(|| "~/Music/EchoVena".to_string());
+  let (banner_area, list_area) = if layout_chunk.height >= 6 {
+    let [top, bottom] = layout_chunk.layout(&Layout::vertical([
+      Constraint::Length(3),
+      Constraint::Min(3),
+    ]));
+    (Some(top), bottom)
+  } else {
+    (None, layout_chunk)
+  };
+
+  if let Some(area) = banner_area {
+    let banner = Paragraph::new(Line::from(vec![
+      Span::styled(
+        format!(" {} ", st.badge),
+        Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+      ),
+      Span::styled("Folder: ", Style::default().fg(app.user_config.theme.inactive.into())),
+      Span::styled(folder_hint, Style::default().fg(app.user_config.theme.text.into())),
+      Span::styled("  │  ", Style::default().fg(app.user_config.theme.inactive.into())),
+      Span::styled("Enter", Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
+      Span::raw(": Open folder"),
+    ]))
+    .block(
+      Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(st.accent))
+        .title(Span::styled(" Offline Music on This PC ", Style::default().fg(st.accent).add_modifier(Modifier::BOLD))),
+    );
+    f.render_widget(banner, area);
+  }
+
   let current_route = app.get_current_route();
   let highlight_state = (
     current_route.active_block == ActiveBlock::LocalBrowser,
@@ -302,7 +345,7 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   super::util::draw_selectable_list(
     f,
     app,
-    layout_chunk,
+    list_area,
     title,
     &items,
     highlight_state,

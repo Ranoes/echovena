@@ -36,6 +36,64 @@ pub fn get_artist_highlight_state(app: &App, block_to_match: ArtistBlock) -> (bo
   }
 }
 
+/// Visual badge and accent color separating EchoVena's four primary environments.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceTheme {
+  pub badge: &'static str,
+  pub short_name: &'static str,
+  pub desc: &'static str,
+  pub accent: ratatui::style::Color,
+}
+
+pub fn source_theme(source: crate::core::source::Source) -> SourceTheme {
+  use crate::core::source::Source;
+  use ratatui::style::Color;
+  match source {
+    Source::YouTube | Source::LosslessRelay => SourceTheme {
+      badge: "[YOUTUBE]",
+      short_name: "YouTube",
+      desc: "Live InnerTube search + Opus stream",
+      accent: Color::Rgb(255, 95, 86),
+    },
+    Source::Subsonic => SourceTheme {
+      badge: "[MORNYE FLAC]",
+      short_name: "Mornye FLAC",
+      desc: "Server lossless FLAC + synced lyrics",
+      accent: Color::Rgb(70, 215, 255),
+    },
+    Source::Spotify => SourceTheme {
+      badge: "[SPOTIFY]",
+      short_name: "Spotify",
+      desc: "Account OAuth + playlist sync/import",
+      accent: Color::Rgb(30, 215, 96),
+    },
+    Source::Local => SourceTheme {
+      badge: "[LOCAL PC]",
+      short_name: "Local PC",
+      desc: "Offline files on this computer",
+      accent: Color::Rgb(255, 195, 70),
+    },
+    Source::Radio => SourceTheme {
+      badge: "[RADIO]",
+      short_name: "Radio",
+      desc: "Internet radio stations",
+      accent: Color::Rgb(190, 140, 255),
+    },
+    Source::Qobuz => SourceTheme {
+      badge: "[QOBUZ]",
+      short_name: "Qobuz",
+      desc: "Token-gated Qobuz catalog",
+      accent: Color::Rgb(110, 180, 255),
+    },
+    Source::AppleMusic => SourceTheme {
+      badge: "[APPLE]",
+      short_name: "Apple Music",
+      desc: "macOS Music remote",
+      accent: Color::Rgb(255, 120, 150),
+    },
+  }
+}
+
 /// Prefix for folder rows in the sidebar and the playlist picker. A text
 /// glyph with no emoji presentation, so it takes the theme's text color (an
 /// emoji such as 📁 is drawn as a fixed-color picture no theme can recolor).

@@ -12,6 +12,13 @@ use super::{
 };
 
 pub fn draw_library_block(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
+  use crate::tui::theme::{EmphasisExt, ThemeExt};
+  use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState},
+  };
+
   let current_route = app.get_current_route();
   let highlight_state = (
     current_route.active_block == ActiveBlock::Library,
@@ -22,16 +29,41 @@ pub fn draw_library_block(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     .iter()
     .map(|target| target.localized_name(app.strings()))
     .collect();
-  draw_selectable_list(
-    f,
-    app,
-    layout_chunk,
-    app.strings().sidebar.library,
-    &rows,
-    highlight_state,
-    Some(app.library_cursor()),
-    &app.view.library_scroll_offset,
-  );
+  let st = super::util::source_theme(app.active_source);
+  let base_color = super::util::get_color(highlight_state, app.user_config.theme);
+  let badge_style = if highlight_state.0 || highlight_state.1 {
+    base_color.add_modifier(Modifier::BOLD)
+  } else {
+    Style::default().fg(st.accent).add_modifier(Modifier::BOLD)
+  };
+  let mut state = ListState::default();
+  let visible_rows = layout_chunk.height.saturating_sub(2) as usize;
+  let max_offset = rows.len().saturating_sub(visible_rows);
+  *state.offset_mut() = app.view.library_scroll_offset.get().min(max_offset);
+  state.select(Some(app.library_cursor()));
+
+  let lst_items: Vec<ListItem> = rows.iter().map(|r| ListItem::new(Span::raw(*r))).collect();
+  let block = Block::default()
+    .borders(Borders::ALL)
+    .border_type(BorderType::Rounded)
+    .title(Line::from(vec![
+      Span::styled(app.strings().sidebar.library, base_color),
+      Span::styled(" │ ", Style::default().fg(app.user_config.theme.inactive.into())),
+      Span::styled(st.badge, badge_style),
+    ]))
+    .border_style(base_color);
+  let list = List::new(lst_items)
+    .block(block)
+    .style(app.user_config.theme.base_style())
+    .highlight_style(
+      base_color.add_modifier(app.user_config.behavior.emphasis(Modifier::BOLD)),
+    )
+    .highlight_symbol(
+      Line::from(format!("{} ", app.user_config.behavior.list_highlight_icon))
+        .style(base_color),
+    );
+  f.render_stateful_widget(list, layout_chunk, &mut state);
+  app.view.library_scroll_offset.set(state.offset());
 }
 
 /// Sidebar label for the pinned community playlist.

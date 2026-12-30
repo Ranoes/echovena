@@ -315,6 +315,12 @@ impl App {
     }
   }
 
+  /// Explicitly start Spotify OAuth login from UI handlers without adding IoEvent literals in src/tui/.
+  #[allow(dead_code)]
+  pub(crate) fn begin_spotify_login_action(&mut self) {
+    self.dispatch(IoEvent::BeginSpotifyLogin);
+  }
+
   // The navigation_stack actually only controls the large block to the right of `library` and
   // `playlists`
   pub fn push_navigation_stack(&mut self, next_route_id: RouteId, next_active_block: ActiveBlock) {

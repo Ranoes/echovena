@@ -60,16 +60,28 @@ pub fn draw_input_and_help_box(
   };
   app.view.input_scroll_offset.set(scroll_offset);
 
+  let st = super::util::source_theme(app.active_source);
+  let input_title_owned: String;
   let input_title = match app.view.input_context {
     InputContext::PlaylistTrackSearch => app.strings().screens.search_playlist,
     InputContext::SavedTrackSearch => app.strings().screens.search_liked,
     InputContext::GlobalSearch => {
       if app.live_search_loading {
-        " Searching YouTube InnerTube... "
+        input_title_owned = format!(" {} Searching... ", st.badge);
       } else {
-        " Search YouTube & YT Music (Live InnerTube) "
+        input_title_owned = format!(" {} Search {} ", st.badge, st.short_name);
       }
+      input_title_owned.as_str()
     }
+  };
+
+  let base_input_style = get_color(highlight_state, app.user_config.theme);
+  let input_border_style = if highlight_state.0 || highlight_state.1 {
+    base_input_style
+  } else {
+    Style::default()
+      .fg(st.accent)
+      .bg(app.user_config.theme.background.into())
   };
 
   let input = Paragraph::new(lines).scroll((0, scroll_offset)).block(
@@ -78,10 +90,10 @@ pub fn draw_input_and_help_box(
       .border_type(border_type)
       .title(Span::styled(
         input_title,
-        get_color(highlight_state, app.user_config.theme),
+        input_border_style.add_modifier(Modifier::BOLD),
       ))
       .style(app.user_config.theme.base_style())
-      .border_style(get_color(highlight_state, app.user_config.theme)),
+      .border_style(input_border_style),
   );
   f.render_widget(input, input_area);
 
@@ -512,6 +524,7 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
   let theme = &app.user_config.theme;
+  let st = super::util::source_theme(crate::core::source::Source::Subsonic);
   let [header_area, results_area] = area.layout(&Layout::vertical([
     Constraint::Length(3),
     Constraint::Min(4),
@@ -519,7 +532,11 @@ fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
 
   let header = Paragraph::new(Line::from(vec![
     Span::styled(
-      " Mornye / Subsonic FLAC Search ",
+      format!(" {} ", st.badge),
+      Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+    ),
+    Span::styled(
+      "Mornye / Subsonic FLAC Search ",
       Style::default()
         .fg(theme.selected.into())
         .add_modifier(Modifier::BOLD),
@@ -528,18 +545,18 @@ fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
     Span::styled("Enter", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
     Span::raw(": Play FLAC  "),
     Span::styled("s", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Archive FLAC  "),
+    Span::raw(": Download to PC  "),
     Span::styled("e/E", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
     Span::raw(": Queue  "),
     Span::styled("/", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Search"),
+    Span::raw(": Filter (blank=all)"),
   ]))
   .block(
     Block::default()
       .borders(Borders::ALL)
       .border_type(BorderType::Rounded)
-      .border_style(Style::default().fg(theme.inactive.into()))
-      .title(Span::styled(" Source: Subsonic (Mornye FLAC) ", Style::default().fg(theme.header.into()))),
+      .border_style(Style::default().fg(st.accent))
+      .title(Span::styled(" Source: Subsonic (Mornye FLAC) ", Style::default().fg(st.accent).add_modifier(Modifier::BOLD))),
   );
   f.render_widget(header, header_area);
 
@@ -589,7 +606,7 @@ fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
     let msg = if app.is_loading {
       "Searching Mornye / Subsonic catalog..."
     } else {
-      "Press '/' to search Mornye / Subsonic (FLAC) and hit Enter."
+      "Press '/' then Enter with a blank query to list your entire Mornye library, or type a title/artist."
     };
     let empty = Paragraph::new(msg)
       .style(Style::default().fg(theme.hint.into()))

@@ -108,6 +108,36 @@ fn select_source(app: &mut App) {
     4,
   );
   app.pop_navigation_stack();
+
+  match source {
+    Source::YouTube => {
+      app.view.playlist_panel_tab = 2;
+    }
+    Source::Subsonic => {
+      app.view.playlist_panel_tab = 0;
+      app.push_navigation_stack(
+        crate::core::app::RouteId::Search,
+        crate::core::app::ActiveBlock::SearchResultBlock,
+      );
+    }
+    Source::Spotify => {
+      app.view.playlist_panel_tab = 1;
+      if !app.spotify_connected {
+        app.push_navigation_stack(
+          crate::core::app::RouteId::PlaylistSync,
+          crate::core::app::ActiveBlock::PlaylistSync,
+        );
+      }
+    }
+    Source::Local => {
+      app.view.playlist_panel_tab = 0;
+      app.push_navigation_stack(
+        crate::core::app::RouteId::LocalBrowser,
+        crate::core::app::ActiveBlock::LocalBrowser,
+      );
+    }
+    _ => {}
+  }
 }
 
 /// Commit the highlighted download source as the active archiver target.
