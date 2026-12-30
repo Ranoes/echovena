@@ -357,7 +357,9 @@ pub async fn resolve_and_archive_track(
 
 /// Maps an EchoVena `source_track_id` to a remote URL accepted by Mornye's `/api/v1/downloads`.
 fn track_to_mornye_url(source_track_id: &str) -> Option<String> {
-    if let Some(id) = source_track_id.strip_prefix("spotify:track:") {
+    if let Some(url) = source_track_id.strip_prefix("mornye:url:") {
+        Some(url.to_string())
+    } else if let Some(id) = source_track_id.strip_prefix("spotify:track:") {
         Some(format!("https://open.spotify.com/track/{id}"))
     } else if let Some(vid) = source_track_id
         .strip_prefix("yt:video:")

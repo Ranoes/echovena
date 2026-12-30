@@ -33,6 +33,36 @@ pub struct MornyeExtension {
     pub version: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MornyeSearchTrack {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artists: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub isrc: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub track_number: u32,
+    #[serde(default)]
+    pub release_date: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub external_url: String,
+    #[serde(default)]
+    pub is_explicit: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct MornyeSearchResponse {
+    #[serde(default)]
+    tracks: Vec<MornyeSearchTrack>,
+}
+
 /// Download job status returned by `POST /api/v1/downloads` and `GET /api/v1/downloads/{id}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MornyeDownloadJob {
@@ -293,6 +323,47 @@ impl MornyeClient {
         Err(anyhow!(
             "failed to parse Mornye /api/v1/extensions payload as array or wrapper object"
         ))
+    }
+
+    /// `GET /api/v1/search?q=...&limit=...` — searches Spotify/Mornye catalog without needing the web dashboard.
+    pub async fn search_catalog_tracks(&self, query: &str, limit: usize) -> Result<Vec<MornyeSearchTrack>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let endpoint = format!("{}/api/v1/search", self.base_url);
+        let limit_str = limit.clamp(1, 50).to_string();
+        let resp = self
+            .apply_auth(
+                self.client
+                    .get(&endpoint)
+                    .query(&[("q", trimmed), ("limit", limit_str.as_str())]),
+            )
+            .send()
+            .await
+            .with_context(|| format!("failed GET {}", endpoint))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!(
+                "Mornye /api/v1/search returned HTTP {}: {}",
+                status,
+                body
+            ));
+        }
+
+        let body = resp
+            .text()
+            .await
+            .context("failed reading Mornye /api/v1/search response body")?;
+        if let Ok(wrapped) = serde_json::from_str::<MornyeSearchResponse>(&body) {
+            return Ok(wrapped.tracks);
+        }
+        if let Ok(list) = serde_json::from_str::<Vec<MornyeSearchTrack>>(&body) {
+            return Ok(list);
+        }
+        Err(anyhow!("failed to parse Mornye /api/v1/search response JSON"))
     }
 
     /// `POST /api/v1/downloads` — expects `202 Accepted` (or `200 OK`) with a download job object.
@@ -591,6 +662,40 @@ mod tests {
         assert_eq!(exts_providers[0].enabled, Some(true));
         assert_eq!(exts_providers[0].version.as_deref(), Some("1.2.26"));
 
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_search_tracks_parses_live_mornye_schema() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{}", addr);
+
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let n = s.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with("GET /api/v1/search?"));
+            assert!(req.contains("q=espresso"));
+            assert!(req.contains("token=tok"));
+            let resp = http_response(
+                "200 OK",
+                "application/json",
+                r#"{"tracks":[{"id":"1QUyotJH8XoTEan8aZdsiV","title":"Espresso","artists":"Sabrina Carpenter","album":"Short n' Sweet","isrc":"","duration_ms":175459,"track_number":0,"release_date":"","cover_url":"https://i.scdn.co/cover.jpg","external_url":"https://open.spotify.com/track/1QUyotJH8XoTEan8aZdsiV","is_explicit":false}]}"#,
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = MornyeClient::new(base_url, Some("tok".to_string()));
+        let tracks = client.search_catalog_tracks("espresso", 20).await.unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Espresso");
+        assert_eq!(tracks[0].artists, "Sabrina Carpenter");
+        assert_eq!(
+            tracks[0].external_url,
+            "https://open.spotify.com/track/1QUyotJH8XoTEan8aZdsiV"
+        );
         server.await.unwrap();
     }
 }

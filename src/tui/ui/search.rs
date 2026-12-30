@@ -575,6 +575,15 @@ fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
       .items
       .iter()
       .map(|track| {
+        let is_catalog = track
+          .uri
+          .as_deref()
+          .is_some_and(|u| u.starts_with("mornye:url:"));
+        let badge = if is_catalog {
+          "[MORNYE • Enter: Download & Play]"
+        } else {
+          "[FLAC • Server]"
+        };
         let marker = if playing_uri.as_deref().is_some_and(|u| track.uri.as_deref() == Some(u)) {
           "▶ "
         } else {
@@ -596,7 +605,7 @@ fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
         } else {
           String::new()
         };
-        format!("[FLAC] {marker}{} — {artists}{album_part}{dur_part}", track.display_name(app.strings()))
+        format!("{badge} {marker}{} — {artists}{album_part}{dur_part}", track.display_name(app.strings()))
       })
       .collect(),
     None => vec![],

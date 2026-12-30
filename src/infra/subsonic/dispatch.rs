@@ -49,7 +49,7 @@ const PASSWORD_ENV: &str = "ECHOVENA_SUBSONIC_PASSWORD";
 
 /// Whether a URI is owned by the Subsonic source.
 fn is_subsonic_uri(uri: &str) -> bool {
-  uri.starts_with("subsonic:")
+  uri.starts_with("subsonic:") || uri.starts_with("mornye:url:")
 }
 
 /// Skip direction within the subsonic queue.
@@ -444,11 +444,59 @@ async fn load_subsonic_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str) {
 /// dispatches rspotify-bound `GetAlbum`/`GetArtist` events that fail for Subsonic
 /// ids, so those blocks are left `None` to avoid dead rows. Album/artist
 /// drill-down is a tracked follow-up.
+async fn connect_mornye_client() -> Option<(crate::sources::lossless_relay::mornye_client::MornyeClient, String)> {
+  #[cfg(test)]
+  { return None; }
+  #[cfg(not(test))]
+  {
+    let reg = crate::config::providers::ProviderRegistry::load_or_create_default().ok()?;
+    let p = reg.audio_providers.into_iter().find(|p| p.enabled && p.provider_type == "mornye-rest-api")?;
+    let env_name = p.token_env.as_deref().unwrap_or("ECHOVENA_MORNYE_TOKEN");
+    let tok = std::env::var(env_name).ok();
+    let client = crate::sources::lossless_relay::mornye_client::MornyeClient::connect(&p.candidate_urls(), tok).await.ok()?;
+    let q = p.quality.unwrap_or_else(|| "LOSSLESS".to_string());
+    Some((client, q))
+  }
+}
+
+async fn search_mornye_catalog_tracks(query: &str) -> Vec<crate::core::plugin_api::TrackInfo> {
+  if query.trim().is_empty() {
+    return Vec::new();
+  }
+  let Some((client, _)) = connect_mornye_client().await else {
+    return Vec::new();
+  };
+  let Ok(items) = client.search_catalog_tracks(query, 20).await else {
+    return Vec::new();
+  };
+  items.into_iter().filter(|t| !t.external_url.is_empty()).map(|t| {
+    let artists: Vec<String> = t.artists.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    crate::core::plugin_api::TrackInfo {
+      generated_name: None,
+      uri: Some(format!("mornye:url:{}", t.external_url)),
+      name: t.title,
+      artists,
+      album: t.album,
+      duration_ms: t.duration_ms,
+      id: Some(format!("mornye:catalog:{}", t.id)),
+      album_id: None,
+      artist_refs: Vec::new(),
+      is_playable: true,
+      is_local: false,
+      track_number: t.track_number,
+      explicit: t.is_explicit,
+      image_url: t.cover_url,
+      release_date: (!t.release_date.is_empty()).then_some(t.release_date),
+    }
+  }).collect()
+}
+
 async fn run_subsonic_search(app: &Arc<Mutex<App>>, query: &str) {
   let Some(source) = build_source(app).await else {
     return;
   };
-  match source.search(query).await {
+  let (sub_res, catalog_tracks) = tokio::join!(source.search(query), search_mornye_catalog_tracks(query));
+  match sub_res {
     Ok(mut results) => {
       if has_unknown_metadata(&results.tracks)
         && should_trigger_rescan()
@@ -457,6 +505,17 @@ async fn run_subsonic_search(app: &Arc<Mutex<App>>, query: &str) {
         tokio::time::sleep(Duration::from_millis(600)).await;
         if let Ok(rescanned) = source.search(query).await {
           results = rescanned;
+        }
+      }
+      for cat in catalog_tracks {
+        let cat_title = cat.name.to_lowercase();
+        let cat_artist = cat.artists.first().map(|a| a.to_lowercase()).unwrap_or_default();
+        let already_on_server = results.tracks.iter().any(|srv| {
+          srv.name.to_lowercase() == cat_title
+            && (cat_artist.is_empty() || srv.artists.iter().any(|a| a.to_lowercase().contains(&cat_artist)))
+        });
+        if !already_on_server {
+          results.tracks.push(cat);
         }
       }
       app
@@ -641,7 +700,7 @@ pub(crate) async fn download_for_queue(
 async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: usize) {
   // Snapshot the track metadata under one short lock, from whichever browse view
   // the request came from (track table for browse, search results for search).
-  let tracks = {
+  let mut tracks = {
     let guard = app.lock().await;
     let search = guard
       .search_results()
@@ -665,25 +724,65 @@ async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx:
   }
   let index = start_idx.min(tracks.len() - 1);
 
-  let track_id = match tracks[index].uri.as_deref().map(track_id_from_uri) {
-    Some(Ok(id)) => id.to_string(),
-    _ => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .subsonic_uri_invalid
-          .to_string(),
-      )
-      .await;
-      return;
-    }
-  };
-
   let Some(source) = build_source(app).await else {
     return;
+  };
+
+  let track_id = match tracks[index].uri.as_deref() {
+    Some(u) if u.starts_with("mornye:url:") => {
+      let target_url = u.trim_start_matches("mornye:url:");
+      let title = tracks[index].name.clone();
+      let artist = tracks[index].artists.first().cloned().unwrap_or_default();
+      app.lock().await.set_status_message(
+        format!("Downloading '{title}' on Mornye server (FLAC)..."),
+        120,
+      );
+      let Some((client, quality)) = connect_mornye_client().await else {
+        set_error(app, "No enabled mornye-rest-api provider reachable to download this track.".to_string()).await;
+        return;
+      };
+      let job = match client.submit_download(target_url, &quality).await {
+        Ok(j) => j,
+        Err(e) => {
+          set_error(app, format!("Mornye download request failed: {e}")).await;
+          return;
+        }
+      };
+      match client.wait_for_download(&job.id, Duration::from_secs(2), Duration::from_secs(120)).await {
+        Ok(done) if done.is_failed() => {
+          set_error(app, format!("Mornye download failed: {}", done.error.unwrap_or_else(|| "unknown".into()))).await;
+          return;
+        }
+        Err(e) => {
+          set_error(app, format!("Mornye download timed out: {e}")).await;
+          return;
+        }
+        Ok(_) => {}
+      }
+      let _ = source.start_scan().await;
+      tokio::time::sleep(Duration::from_millis(800)).await;
+      let q = format!("{artist} {title}");
+      let found = source.search(q.trim()).await.ok().and_then(|r| {
+        r.tracks.into_iter().find_map(|t| t.uri.and_then(|uri| track_id_from_uri(&uri).ok().map(str::to_string)))
+      });
+      let Some(new_id) = found else {
+        set_error(app, format!("Downloaded on Mornye, but '{title}' was not indexed yet. Try searching again in a moment.")).await;
+        return;
+      };
+      tracks[index].uri = Some(format!("subsonic:track:{new_id}"));
+      new_id
+    }
+    Some(u) => match track_id_from_uri(u) {
+      Ok(id) => id.to_string(),
+      Err(_) => {
+        set_error(app, crate::infra::app_strings(app).await.status.infra.subsonic_uri_invalid.to_string()).await;
+        return;
+      }
+    }
+    None => {
+      set_error(app, crate::infra::app_strings(app).await.status.infra.subsonic_uri_invalid.to_string()).await;
+      return;
+    }
   };
   let source = Arc::new(source);
 
