@@ -67,6 +67,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Applies per request, so it also bounds each streamed download below.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Separate generous cap for `stream.view` downloads so on-demand FLAC fetches
+/// (e.g. Mornye downloading a track server-side before streaming it back) do
+/// not time out at the 30s JSON metadata limit.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(120);
+
 // ---------------------------------------------------------------------------
 // SubsonicPlaybackState
 // ---------------------------------------------------------------------------
@@ -322,6 +327,7 @@ impl SubsonicSource {
     let response = self
       .http
       .get(&url)
+      .timeout(STREAM_TIMEOUT)
       .send()
       .await
       .context("HTTP request to Subsonic stream failed")?
@@ -335,8 +341,10 @@ impl SubsonicSource {
     let mut file = std::fs::File::create(dest)
       .with_context(|| format!("creating stream file {}", dest.display()))?;
     let mut stream = response.bytes_stream();
+    let mut bytes_written: u64 = 0;
     while let Some(chunk) = stream.next().await {
       let chunk = chunk.context("Failed to read Subsonic stream body")?;
+      bytes_written += chunk.len() as u64;
       file
         .write_all(&chunk)
         .with_context(|| format!("writing stream to {}", dest.display()))?;
@@ -344,6 +352,9 @@ impl SubsonicSource {
     file
       .flush()
       .with_context(|| format!("flushing stream to {}", dest.display()))?;
+    if bytes_written == 0 {
+      return Err(anyhow!("Subsonic stream returned 0 bytes for track {}", track_id));
+    }
     Ok(())
   }
 

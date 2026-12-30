@@ -110,50 +110,16 @@ impl ProviderRegistry {
             max_concurrent_manifest_requests: 1,
             audio_providers: vec![
                 AudioProviderConfig {
-                    id: "qobuz-primary".to_string(),
-                    provider_type: "qobuz-rest-api".to_string(),
-                    enabled: true,
+                    id: "local-hifi-subsonic".to_string(),
+                    provider_type: "opensubsonic".to_string(),
+                    enabled: false,
                     priority: 1,
-                    base_url: Some("http://127.0.0.1:8081".to_string()),
+                    base_url: Some("http://127.0.0.1:8000".to_string()),
                     fallback_urls: vec![],
                     catalog_url: None,
                     playback_url: None,
                     supported_formats: vec!["FLAC_HIRES".to_string(), "FLAC_CD".to_string()],
-                    username: None,
-                    password_env: None,
-                    token_env: None,
-                    quality: None,
-                },
-                AudioProviderConfig {
-                    id: "tidal-hifi-primary".to_string(),
-                    provider_type: "hifi-api".to_string(),
-                    enabled: true,
-                    priority: 2,
-                    base_url: None,
-                    fallback_urls: vec![],
-                    catalog_url: Some("http://127.0.0.1:8000".to_string()),
-                    playback_url: Some("http://127.0.0.1:8000".to_string()),
-                    supported_formats: vec![
-                        "FLAC_HIRES".to_string(),
-                        "FLAC_CD".to_string(),
-                        "AAC_320".to_string(),
-                    ],
-                    username: None,
-                    password_env: None,
-                    token_env: None,
-                    quality: None,
-                },
-                AudioProviderConfig {
-                    id: "local-hifi-subsonic".to_string(),
-                    provider_type: "opensubsonic".to_string(),
-                    enabled: false,
-                    priority: 3,
-                    base_url: Some("http://127.0.0.1:8080".to_string()),
-                    fallback_urls: vec![],
-                    catalog_url: None,
-                    playback_url: None,
-                    supported_formats: vec![],
-                    username: Some("user".to_string()),
+                    username: Some("mornye".to_string()),
                     password_env: Some("ECHOVENA_SUBSONIC_PASSWORD".to_string()),
                     token_env: None,
                     quality: None,
@@ -162,7 +128,7 @@ impl ProviderRegistry {
                     id: "mornye-server".to_string(),
                     provider_type: "mornye-rest-api".to_string(),
                     enabled: false,
-                    priority: 4,
+                    priority: 2,
                     base_url: Some("http://127.0.0.1:8000".to_string()),
                     fallback_urls: vec![],
                     catalog_url: None,
@@ -279,7 +245,7 @@ mod tests {
         let json = serde_json::to_string_pretty(&default_reg).unwrap();
         let parsed: ProviderRegistry = serde_json::from_str(&json).unwrap();
         assert_eq!(default_reg, parsed);
-        assert_eq!(parsed.audio_providers.len(), 5);
+        assert_eq!(parsed.audio_providers.len(), 3);
         assert_eq!(parsed.lyric_providers.len(), 5);
     }
 

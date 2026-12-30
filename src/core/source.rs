@@ -53,19 +53,17 @@ pub enum DownloadSource {
 }
 
 impl DownloadSource {
-  pub const ALL: [DownloadSource; 4] = [
+  pub const ALL: [DownloadSource; 2] = [
     DownloadSource::YouTubeOpus,
-    DownloadSource::TidalFlac,
-    DownloadSource::QobuzFlac,
     DownloadSource::MornyeServer,
   ];
 
   pub fn label(&self) -> &'static str {
     match self {
-      DownloadSource::YouTubeOpus => "YouTube Opus (160k Fast / Standard)",
-      DownloadSource::TidalFlac => "Tidal FLAC (Bit-Perfect Hi-Res Lossless)",
-      DownloadSource::QobuzFlac => "Qobuz FLAC (24-bit Studio Master Hi-Res)",
-      DownloadSource::MornyeServer => "Mornye Server (Self-Hosted Hybrid FLAC)",
+      DownloadSource::YouTubeOpus => "YouTube Opus (Fast 160k)",
+      DownloadSource::TidalFlac => "Tidal FLAC (Legacy Relay)",
+      DownloadSource::QobuzFlac => "Qobuz FLAC (Legacy Relay)",
+      DownloadSource::MornyeServer => "Mornye Server (Lossless FLAC)",
     }
   }
 }
@@ -98,25 +96,38 @@ impl Source {
     Source::AppleMusic,
   ];
 
-  /// The sources the `d` picker offers. Apple Music is listed only in a macOS
-  /// build with the `apple-music` feature: elsewhere nothing can reach Music.
+  /// The sources the `i` picker offers: only sources compiled into this build
+  /// and backed by a working catalog/stream (no dead `LosslessRelay` or
+  /// uncompiled feature-gated sources).
   pub fn picker_sources() -> &'static [Source] {
-    // Spelled out rather than sliced off `ALL`, so a source added after
-    // Apple Music is not the one that disappears.
-    const WITHOUT_APPLE_MUSIC: [Source; 7] = [
-      Source::YouTube,
-      Source::LosslessRelay,
-      Source::Spotify,
-      Source::Local,
-      Source::Subsonic,
-      Source::Radio,
-      Source::Qobuz,
-    ];
-    if cfg!(all(feature = "apple-music", target_os = "macos")) {
-      &Self::ALL
-    } else {
-      &WITHOUT_APPLE_MUSIC
-    }
+    static PICKER: std::sync::OnceLock<Vec<Source>> = std::sync::OnceLock::new();
+    PICKER
+      .get_or_init(|| {
+        let mut out = Vec::new();
+        if cfg!(feature = "youtube") {
+          out.push(Source::YouTube);
+        }
+        if cfg!(feature = "subsonic") {
+          out.push(Source::Subsonic);
+        }
+        if cfg!(feature = "local-files") {
+          out.push(Source::Local);
+        }
+        if cfg!(feature = "internet-radio") {
+          out.push(Source::Radio);
+        }
+        if cfg!(feature = "qobuz") {
+          out.push(Source::Qobuz);
+        }
+        if cfg!(all(feature = "apple-music", target_os = "macos")) {
+          out.push(Source::AppleMusic);
+        }
+        if out.is_empty() {
+          out.push(Source::YouTube);
+        }
+        out
+      })
+      .as_slice()
   }
 
   /// Stable English name for CLI output, logs and protocol tokens.
@@ -272,13 +283,14 @@ mod tests {
   #[test]
   fn apple_music_is_offered_only_where_it_builds_and_only_searches() {
     let apple_music = cfg!(all(feature = "apple-music", target_os = "macos"));
-    // The picker is every source, in order, minus Apple Music where it
-    // cannot work: never a source dropped by position.
-    let expected: Vec<Source> = Source::ALL
-      .into_iter()
-      .filter(|s| apple_music || *s != Source::AppleMusic)
-      .collect();
-    assert_eq!(Source::picker_sources(), expected.as_slice());
+    let picker = Source::picker_sources();
+    assert_eq!(picker.contains(&Source::AppleMusic), apple_music);
+    assert!(!picker.contains(&Source::LosslessRelay));
+    assert_eq!(picker.contains(&Source::YouTube), cfg!(feature = "youtube"));
+    assert_eq!(picker.contains(&Source::Subsonic), cfg!(feature = "subsonic"));
+    assert_eq!(picker.contains(&Source::Local), cfg!(feature = "local-files"));
+    assert_eq!(picker.contains(&Source::Radio), cfg!(feature = "internet-radio"));
+    assert_eq!(picker.contains(&Source::Qobuz), cfg!(feature = "qobuz"));
     assert!(Source::AppleMusic.supports_search());
     assert!(!Source::AppleMusic.supports_library());
     assert!(!Source::AppleMusic.supports_playlist_write());

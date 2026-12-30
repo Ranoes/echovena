@@ -510,6 +510,116 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
   f.render_widget(results_widget, results_area);
 }
 
+fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
+  let theme = &app.user_config.theme;
+  let [header_area, results_area] = area.layout(&Layout::vertical([
+    Constraint::Length(3),
+    Constraint::Min(4),
+  ]));
+
+  let header = Paragraph::new(Line::from(vec![
+    Span::styled(
+      " Mornye / Subsonic FLAC Search ",
+      Style::default()
+        .fg(theme.selected.into())
+        .add_modifier(Modifier::BOLD),
+    ),
+    Span::styled(" │ ", Style::default().fg(theme.inactive.into())),
+    Span::styled("Enter", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
+    Span::raw(": Play FLAC  "),
+    Span::styled("s", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
+    Span::raw(": Archive FLAC  "),
+    Span::styled("e/E", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
+    Span::raw(": Queue  "),
+    Span::styled("/", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
+    Span::raw(": Search"),
+  ]))
+  .block(
+    Block::default()
+      .borders(Borders::ALL)
+      .border_type(BorderType::Rounded)
+      .border_style(Style::default().fg(theme.inactive.into()))
+      .title(Span::styled(" Source: Subsonic (Mornye FLAC) ", Style::default().fg(theme.header.into()))),
+  );
+  f.render_widget(header, header_area);
+
+  #[cfg(feature = "subsonic")]
+  let playing_uri = app
+    .subsonic_playback
+    .as_ref()
+    .and_then(|s| s.current())
+    .and_then(|t| t.uri.as_deref())
+    .map(str::to_string);
+  #[cfg(not(feature = "subsonic"))]
+  let playing_uri: Option<String> = None;
+
+  let items: Vec<String> = match &app.search_results().tracks {
+    Some(tracks) => tracks
+      .items
+      .iter()
+      .map(|track| {
+        let marker = if playing_uri.as_deref().is_some_and(|u| track.uri.as_deref() == Some(u)) {
+          "▶ "
+        } else {
+          ""
+        };
+        let artists = if track.artists.is_empty() {
+          "Unknown Artist".to_string()
+        } else {
+          track.artists.join(", ")
+        };
+        let album_part = if track.album.is_empty() {
+          String::new()
+        } else {
+          format!("  ({})", track.album)
+        };
+        let dur_part = if track.duration_ms > 0 {
+          let secs = track.duration_ms / 1000;
+          format!("  [{}:{:02}]", secs / 60, secs % 60)
+        } else {
+          String::new()
+        };
+        format!("[FLAC] {marker}{} — {artists}{album_part}{dur_part}", track.display_name(app.strings()))
+      })
+      .collect(),
+    None => vec![],
+  };
+
+  if items.is_empty() {
+    let msg = if app.is_loading {
+      "Searching Mornye / Subsonic catalog..."
+    } else {
+      "Press '/' to search Mornye / Subsonic (FLAC) and hit Enter."
+    };
+    let empty = Paragraph::new(msg)
+      .style(Style::default().fg(theme.hint.into()))
+      .block(
+        Block::default()
+          .borders(Borders::ALL)
+          .border_type(BorderType::Rounded)
+          .border_style(get_color(
+            get_search_results_highlight_state(app, SearchResultBlock::SongSearch),
+            app.user_config.theme,
+          ))
+          .title(Span::styled(" FLAC Results ", Style::default().fg(theme.header.into()))),
+      );
+    f.render_widget(empty, results_area);
+    return;
+  }
+
+  let title = format!(" FLAC Results ({}) ", items.len());
+  draw_selectable_list(
+    f,
+    app,
+    results_area,
+    &title,
+    &items,
+    get_search_results_highlight_state(app, SearchResultBlock::SongSearch),
+    app.view.search_selected_tracks_index,
+    &app.view.search_tracks_scroll_offset,
+  );
+}
+
 pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   if let crate::core::app::SearchDrilldown::AlbumDetail { .. } | crate::core::app::SearchDrilldown::ArtistDetail { .. } = &app.view.search_drilldown {
     super::search_drilldown::draw_search_drilldown(f, app, layout_chunk);
@@ -518,6 +628,11 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
 
   if app.active_source == crate::core::source::Source::Radio {
     draw_radio_station_results(f, app, layout_chunk);
+    return;
+  }
+
+  if app.active_source == crate::core::source::Source::Subsonic {
+    draw_subsonic_search_results(f, app, layout_chunk);
     return;
   }
 
@@ -935,5 +1050,57 @@ mod tests {
     assert!(text.contains("[OFFICIAL]"), "Official badge: {text}");
     assert!(text.contains("[REMASTER]"), "Remaster badge: {text}");
     assert!(text.contains("[5:54]"), "Duration string: {text}");
+  }
+
+  #[test]
+  fn subsonic_search_renders_unified_flac_panel_without_spotify_grid() {
+    let mut app = App::default();
+    app.active_source = crate::core::source::Source::Subsonic;
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(crate::core::pagination::Paged {
+        items: vec![crate::core::plugin_api::TrackInfo {
+          uri: Some("subsonic:track:sp-123".into()),
+          name: "Get Lucky".into(),
+          artists: vec!["Daft Punk".into()],
+          album: "Random Access Memories".into(),
+          duration_ms: 369_000,
+          id: Some("subsonic:track:sp-123".into()),
+          album_id: None,
+          artist_refs: vec![],
+          is_playable: true,
+          is_local: false,
+          track_number: 1,
+          explicit: false,
+          image_url: None,
+          release_date: None,
+          generated_name: None,
+        }],
+        limit: 1,
+        total: 1,
+        offset: 0,
+        next: None,
+        previous: None,
+      }),
+      ..Default::default()
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+      .draw(|frame| draw_search_results(frame, &app, frame.area()))
+      .unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..30 {
+      for x in 0..120 {
+        text.push_str(buffer[(x, y)].symbol());
+      }
+    }
+
+    assert!(text.contains("Mornye / Subsonic FLAC Search"), "header: {text}");
+    assert!(text.contains("[FLAC]"), "FLAC badge: {text}");
+    assert!(text.contains("Get Lucky"), "title: {text}");
+    assert!(text.contains("Daft Punk"), "artist: {text}");
+    assert!(text.contains("[6:09]"), "duration: {text}");
+    assert!(!text.contains("[Spotify]"), "must not show [Spotify] prefix: {text}");
   }
 }

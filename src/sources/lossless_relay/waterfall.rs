@@ -418,8 +418,8 @@ mod tests {
         let mut providers = registry.audio_providers.clone();
         providers.sort_by_key(|p| p.priority);
 
-        assert_eq!(providers[0].provider_type, "qobuz-rest-api");
-        assert_eq!(providers[1].provider_type, "hifi-api");
+        assert_eq!(providers[0].provider_type, "opensubsonic");
+        assert_eq!(providers[1].provider_type, "mornye-rest-api");
         assert_eq!(providers.last().unwrap().provider_type, "yt-dlp");
     }
 

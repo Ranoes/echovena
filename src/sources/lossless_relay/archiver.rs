@@ -351,9 +351,11 @@ fn track_to_mornye_url(source_track_id: &str) -> Option<String> {
     }
 }
 
-/// Attempts to fulfill a track download through an enabled `mornye-rest-api` provider
-/// (triggering `/api/v1/downloads` and waiting for completion), then resolves the resulting
-/// audio stream via `LosslessWaterfall` (OpenSubsonic `/rest`).
+/// Attempts to fulfill a track download through Mornye:
+/// 1. Prefers the enabled `opensubsonic` provider directly (with LAN -> Tailscale failover),
+///    which with `MORNYE_SUBSONIC_ON_DEMAND=1` triggers the lossless download on the server
+///    and returns a signed `stream.view` FLAC URL in one shot (no dead localhost relays).
+/// 2. Falls back to `mornye-rest-api` (`POST /api/v1/downloads` + polling) and `LosslessWaterfall`.
 async fn try_mornye_download_stream(
     registry: &crate::config::providers::ProviderRegistry,
     track: &PlaylistTrack,
@@ -361,11 +363,60 @@ async fn try_mornye_download_stream(
     use crate::sources::lossless_relay::mornye_client::MornyeClient;
     use std::time::Duration;
 
+    // 1. Direct OpenSubsonic path (fast, zero localhost relay hops)
+    #[cfg(feature = "subsonic")]
+    if let Some(sub) = registry
+        .audio_providers
+        .iter()
+        .find(|p| p.enabled && p.provider_type == "opensubsonic")
+    {
+        use crate::core::source::Searcher;
+        use crate::infra::subsonic::{track_id_from_uri, SubsonicSource};
+        use crate::sources::lossless_relay::mornye_client::resolve_subsonic_base_url;
+
+        let pass_env = sub
+            .password_env
+            .as_deref()
+            .unwrap_or("ECHOVENA_SUBSONIC_PASSWORD");
+        let password = std::env::var(pass_env).unwrap_or_default();
+        let candidates = sub.candidate_urls();
+        if !password.is_empty() && !candidates.is_empty() {
+            if let Ok(active_url) = resolve_subsonic_base_url(&candidates).await {
+                let username = sub.username.clone().unwrap_or_else(|| "mornye".to_string());
+                let source = SubsonicSource::new(active_url, username, password);
+                let query = format!("{} {}", track.artist, track.clean_title);
+                if let Ok(results) = source.search(&query).await {
+                    if let Some(first) = results.tracks.first() {
+                        if let Some(uri) = first.uri.as_deref() {
+                            if let Ok(raw_id) = track_id_from_uri(uri) {
+                                let stream_url = source.stream_url(raw_id);
+                                return Ok(crate::sources::lossless_relay::qobuz_client::LosslessStreamInfo {
+                                    provider_id: sub.id.clone(),
+                                    stream_url,
+                                    format: "FLAC_CD".to_string(),
+                                    bit_depth: Some(16),
+                                    sample_rate: Some(44.1),
+                                    bitrate_kbps: None,
+                                    duration_secs: Some(if first.duration_ms > 0 {
+                                        first.duration_ms as f64 / 1000.0
+                                    } else {
+                                        track.duration_ms as f64 / 1000.0
+                                    }),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: submit to Mornye /api/v1/downloads and resolve through the waterfall
     let provider = registry
         .audio_providers
         .iter()
         .find(|p| p.enabled && p.provider_type == "mornye-rest-api")
-        .ok_or_else(|| anyhow!("no enabled mornye-rest-api provider in providers.json"))?;
+        .ok_or_else(|| anyhow!("no enabled mornye-rest-api or opensubsonic provider in providers.json"))?;
 
     let candidates = provider.candidate_urls();
     let token_env = provider
@@ -379,7 +430,7 @@ async fn try_mornye_download_stream(
         if let Ok(client) = MornyeClient::connect(&candidates, token).await {
             if let Ok(job) = client.submit_download(&target_url, quality).await {
                 let _ = client
-                    .wait_for_download(&job.id, Duration::from_secs(2), Duration::from_secs(90))
+                    .wait_for_download(&job.id, Duration::from_secs(2), Duration::from_secs(120))
                     .await;
             }
         }
@@ -430,7 +481,24 @@ pub async fn resolve_and_archive_track_with_source(
     let (audio_bytes, ext) = match stream_res {
         Ok(info) if info.format.starts_with("FLAC") && !info.stream_url.is_empty() => {
             log::info!("Downloading FLAC stream from {}", info.provider_id);
-            let bytes = reqwest::get(&info.stream_url).await?.bytes().await?.to_vec();
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()?;
+            let bytes = client
+                .get(&info.stream_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?
+                .to_vec();
+            if bytes.len() <= 1024 {
+                return Err(anyhow!(
+                    "FLAC stream from {} returned too few bytes ({})",
+                    info.provider_id,
+                    bytes.len()
+                ));
+            }
             (bytes, "flac".to_string())
         }
         _ => {

@@ -394,7 +394,6 @@ pub fn get_playlist_tab_items(app: &App) -> Vec<String> {
 
 pub(crate) fn total_display_count(app: &App) -> usize {
   match app.active_source {
-    Source::Subsonic => app.subsonic_playlists().len(),
     Source::Radio => app.radio_stations().len(),
     Source::Qobuz => app.qobuz_playlists().len(),
     Source::AppleMusic => app.apple_music_playlists().len(),
@@ -423,17 +422,6 @@ fn open_local_folder(app: &mut App) {
     .selected_playlist_index
     .and_then(|idx| app.local_playlists().get(idx))
     .map(|folder| folder.uri.clone());
-  open_source_playlist(app, uri);
-}
-
-/// Subsonic: open the highlighted server playlist's tracks in the shared track
-/// table.
-fn open_subsonic_folder(app: &mut App) {
-  let uri = app
-    .view
-    .selected_playlist_index
-    .and_then(|idx| app.subsonic_playlists().get(idx))
-    .map(|playlist| playlist.uri.clone());
   open_source_playlist(app, uri);
 }
 
@@ -1058,10 +1046,6 @@ pub(super) fn activate_selected(app: &mut App) {
   };
 
   match app.active_source {
-    Source::Subsonic => {
-      open_subsonic_folder(app);
-      return;
-    }
     Source::Radio => {
       play_radio_station(app);
       return;

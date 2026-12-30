@@ -64,6 +64,7 @@ impl App {
     &mut self.local_playlists
   }
 
+  #[allow(dead_code)]
   pub(crate) fn subsonic_playlists(&self) -> &Vec<PlaylistInfo> {
     &self.subsonic_playlists
   }

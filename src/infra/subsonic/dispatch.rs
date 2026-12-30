@@ -408,26 +408,82 @@ async fn acquire_player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlayer>> {
   }
 }
 
-/// Allocate a temp file inside EchoVena's persistent audio cache directory
-/// (`~/.cache/echovena/audio/`) to avoid Windows `%TEMP%` media-extension blocks.
+/// Persistent cache path for a downloaded Subsonic/Mornye FLAC track under
+/// `~/.cache/echovena/audio/`.
+fn cached_subsonic_path(track_id: &str) -> Option<std::path::PathBuf> {
+  let safe: String = track_id
+    .chars()
+    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+    .collect();
+  crate::core::paths::audio_cache_dir().map(|d| d.join(format!("subsonic_{safe}.flac")))
+}
+
+/// Allocate a `.flac`-suffixed temp file inside EchoVena's persistent audio cache
+/// directory (`~/.cache/echovena/audio/`) to avoid Windows `%TEMP%` blocks and help
+/// `symphonia`/`rodio` detect the container format cleanly.
 fn create_subsonic_tempfile() -> Result<NamedTempFile> {
   if let Some(cache_dir) = crate::core::paths::audio_cache_dir() {
     if std::fs::create_dir_all(&cache_dir).is_ok() {
       if let Ok(tmp) = tempfile::Builder::new()
         .prefix("echovena_subsonic_")
+        .suffix(".flac")
         .tempfile_in(&cache_dir)
       {
         return Ok(tmp);
       }
     }
   }
-  NamedTempFile::new().context("creating temp file for Subsonic stream")
+  tempfile::Builder::new()
+    .suffix(".flac")
+    .tempfile()
+    .context("creating temp file for Subsonic stream")
 }
 
-/// Download a track's audio into a fresh tempfile. Must be awaited **without**
-/// holding the `App` lock (it can take seconds).
+/// Download a track's audio into a fresh `.flac` tempfile (reusing the persistent
+/// disk cache outside tests). Must be awaited **without** holding the `App` lock.
 async fn download_track(source: &SubsonicSource, track_id: &str) -> Result<NamedTempFile> {
   let tmp = create_subsonic_tempfile()?;
+
+  #[cfg(not(test))]
+  if let Some(cache_path) = cached_subsonic_path(track_id) {
+    if cache_path
+      .metadata()
+      .map(|m| m.len() > 1024)
+      .unwrap_or(false)
+    {
+      std::fs::copy(&cache_path, tmp.path())
+        .with_context(|| format!("copying cached FLAC {}", cache_path.display()))?;
+      return Ok(tmp);
+    }
+
+    if let Some(parent) = cache_path.parent() {
+      let _ = std::fs::create_dir_all(parent);
+    }
+    let part_path = cache_path.with_extension(format!("part_{}", std::process::id()));
+    let dl_res = source.download_track(track_id, &part_path).await;
+    if let Err(e) = dl_res {
+      let _ = std::fs::remove_file(&part_path);
+      return Err(e);
+    }
+    let part_len = part_path.metadata().map(|m| m.len()).unwrap_or(0);
+    if part_len <= 1024 {
+      let _ = std::fs::remove_file(&part_path);
+      return Err(anyhow::anyhow!(
+        "Subsonic stream for {} returned too few bytes ({part_len})",
+        track_id
+      ));
+    }
+    if std::fs::rename(&part_path, &cache_path).is_err() {
+      // Fall back to direct copy if rename fails (e.g. antivirus briefly inspecting)
+      std::fs::copy(&part_path, &cache_path)
+        .with_context(|| format!("saving cached FLAC {}", cache_path.display()))?;
+      let _ = std::fs::remove_file(&part_path);
+    }
+    std::fs::copy(&cache_path, tmp.path())
+      .with_context(|| format!("copying downloaded FLAC {}", cache_path.display()))?;
+    return Ok(tmp);
+  }
+
   source.download_track(track_id, tmp.path()).await?;
   Ok(tmp)
 }
@@ -501,6 +557,13 @@ async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx:
   let Some(player) = acquire_player(app).await else {
     return;
   };
+  // Stop previous track immediately so it does not keep playing while a new FLAC downloads.
+  player.pause();
+  let display_name = tracks[index].name.clone();
+  app
+    .lock()
+    .await
+    .set_status_message(format!("Fetching FLAC from Mornye: {display_name}..."), 90);
 
   // Download off the lock, then decode on the blocking pool.
   let tmp = match download_track(&source, &track_id).await {
@@ -697,6 +760,18 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
     }
   };
 
+  player.pause();
+  {
+    let mut guard = app.lock().await;
+    if let Some(name) = guard
+      .subsonic_playback
+      .as_ref()
+      .and_then(|s| s.tracks.get(target))
+      .map(|t| t.name.clone())
+    {
+      guard.set_status_message(format!("Fetching FLAC from Mornye: {name}..."), 90);
+    }
+  }
   let tmp = match download_track(&source, &track_id).await {
     Ok(t) => t,
     Err(e) => {

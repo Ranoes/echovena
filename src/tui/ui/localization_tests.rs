@@ -83,7 +83,7 @@ fn chinese_sidebar_empty_sources_name_the_rebound_key_and_keep_products() {
   for language in [Language::ZhHans, Language::ZhHant] {
     let mut app = localized_app(language, false);
     app.user_config.keys.manage_devices = Key::Char('Z');
-    for source in [Source::AppleMusic, Source::Subsonic, Source::Qobuz] {
+    for source in [Source::AppleMusic, Source::Qobuz] {
       app.active_source = source;
       let text = buffer_text(&render_area(&app, 80, 6, library::draw_playlist_block));
       assert!(text.contains("`Z`"), "{language:?}/{source:?}: {text}");
@@ -110,8 +110,8 @@ fn chinese_sidebar_empty_sources_name_the_rebound_key_and_keep_products() {
 fn sidebar_preserves_user_names_that_look_like_template_placeholders() {
   for language in [Language::ZhHans, Language::ZhHant] {
     let mut app = localized_app(language, false);
-    app.active_source = Source::Subsonic;
-    *app.subsonic_playlists_mut() = vec![playlist_info("folder", "夜航{key}Mix", "User", false)];
+    app.active_source = Source::Qobuz;
+    *app.qobuz_playlists_mut() = vec![playlist_info("folder", "夜航{key}Mix", "User", false)];
     for width in [24, 40] {
       let text = buffer_text(&render_area(&app, width, 6, library::draw_playlist_block));
       assert!(

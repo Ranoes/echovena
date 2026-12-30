@@ -1713,7 +1713,7 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   }
 }
 
-/// The Source picker (the `d` screen): select active music source.
+/// The Source picker (the `i` screen): select active music source.
 pub fn draw_device_list(f: &mut Frame<'_>, app: &App) {
   let [instructions_area, panels_area] = f.area().layout(
     &Layout::vertical([
@@ -2476,12 +2476,16 @@ mod tests {
     let app = App::default();
     let content = render_picker(&app, 100, 28);
     assert!(
-      content.contains("Spotify"),
-      "Spotify source row should render: {content}"
+      content.contains("YouTube"),
+      "YouTube source row should render: {content}"
     );
     assert!(
-      content.contains("Local Files"),
-      "Local Files source row should render: {content}"
+      content.contains("Subsonic"),
+      "Subsonic source row should render: {content}"
+    );
+    assert!(
+      content.contains("YouTube Opus") && content.contains("Mornye Server"),
+      "both working download sources should render: {content}"
     );
     assert!(
       content.contains("(Active Stream)"),
@@ -2512,7 +2516,7 @@ mod tests {
     let app = App::default();
     let content = render_picker(&app, 40, 18);
     assert!(
-      content.contains("Spotify") && content.contains("Local Files"),
+      content.contains("YouTube") && content.contains("Subsonic"),
       "both source rows should still render at 40x18: {content}"
     );
   }

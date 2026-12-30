@@ -800,6 +800,52 @@ fn handle_drilldown_events(key: Key, app: &mut App) {
   }
 }
 
+/// Key handling for the Subsonic / Mornye FLAC search results view: pins
+/// navigation to the single `SongSearch` panel so focus never wanders into
+/// hidden Spotify quadrants, and plays immediately on the first Enter press.
+fn handle_subsonic_key(key: Key, app: &mut App) {
+  app.view.search_hovered_block = SearchResultBlock::SongSearch;
+  app.view.search_selected_block = SearchResultBlock::SongSearch;
+  if app.view.search_selected_tracks_index.is_none() {
+    if let Some(ref tracks) = app.search_results().tracks {
+      if !tracks.items.is_empty() {
+        app.view.search_selected_tracks_index = Some(0);
+      }
+    }
+  }
+  match key {
+    Key::Esc => {
+      app.view.search_selected_block = SearchResultBlock::Empty;
+      common_key_events::focus_sidebar(app);
+    }
+    k if common_key_events::toward_sidebar_event(k, &app.user_config) => {
+      app.view.search_selected_block = SearchResultBlock::Empty;
+      common_key_events::focus_sidebar(app);
+    }
+    k if common_key_events::down_event(k, &app.user_config.keys) => {
+      handle_down_press_on_selected_block(app);
+    }
+    k if common_key_events::up_event(k, &app.user_config.keys) => {
+      handle_up_press_on_selected_block(app);
+    }
+    k if common_key_events::high_event(k) => {
+      handle_high_press_on_selected_block(app);
+    }
+    k if common_key_events::middle_event(k) => {
+      handle_middle_press_on_selected_block(app);
+    }
+    k if common_key_events::low_event(k) => {
+      handle_low_press_on_selected_block(app);
+    }
+    Key::Char('e') => handle_add_item_to_queue(app),
+    Key::Char('E') => handle_add_item_to_queue_end(app),
+    Key::Enter => {
+      handle_enter_event_on_selected_block(app);
+    }
+    _ => {}
+  }
+}
+
 pub fn handler(key: Key, app: &mut App) {
   if app.view.search_drilldown != SearchDrilldown::None {
     handle_drilldown_events(key, app);
@@ -808,6 +854,10 @@ pub fn handler(key: Key, app: &mut App) {
 
   if app.active_source == Source::Radio {
     handle_radio_key(key, app);
+    return;
+  }
+  if app.active_source == Source::Subsonic {
+    handle_subsonic_key(key, app);
     return;
   }
   if !app.live_search_items.is_empty() {
@@ -1366,6 +1416,48 @@ mod tests {
     assert_eq!(
       app.pending_playlist_open.as_deref(),
       Some("37i9dQZF1DXcBWIGoYBM5M")
+    );
+  }
+
+  #[test]
+  fn subsonic_search_single_enter_plays_track_immediately() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.set_active_source(Source::Subsonic);
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(Paged {
+        items: vec![TrackInfo {
+          uri: Some("subsonic:track:sp-999".into()),
+          name: "Starboy".into(),
+          artists: vec!["The Weeknd".into()],
+          album: "Starboy".into(),
+          duration_ms: 230_000,
+          id: Some("subsonic:track:sp-999".into()),
+          album_id: None,
+          artist_refs: vec![],
+          is_playable: true,
+          is_local: false,
+          track_number: 1,
+          explicit: false,
+          image_url: None,
+          release_date: None,
+          generated_name: None,
+        }],
+        offset: 0,
+        limit: 1,
+        total: 1,
+        next: None,
+        previous: None,
+      }),
+      ..Default::default()
+    });
+    app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
+
+    handler(Key::Enter, &mut app);
+
+    assert!(
+      rx.try_recv().is_ok(),
+      "expected single Enter on Subsonic search result to start playback immediately"
     );
   }
 }

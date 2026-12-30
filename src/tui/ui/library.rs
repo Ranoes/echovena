@@ -80,31 +80,6 @@ pub fn draw_playlist_block(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
-  // Subsonic: the sidebar Playlists panel lists the server's playlists (no
-  // local-write support, so no "Add Playlist").
-  if app.active_source == Source::Subsonic {
-    let items: Vec<String> = if app.subsonic_playlists().is_empty() {
-      vec![strings.empty_subsonic(&app.user_config.keys.manage_devices.to_string())]
-    } else {
-      app
-        .subsonic_playlists()
-        .iter()
-        .map(|p| format!("\u{1F3B5} {}", p.name))
-        .collect()
-    };
-    draw_selectable_list(
-      f,
-      app,
-      layout_chunk,
-      strings.subsonic,
-      &items,
-      highlight_state,
-      app.view.selected_playlist_index,
-      &app.view.playlist_scroll_offset,
-    );
-    return;
-  }
-
   // Qobuz: the sidebar Playlists panel lists the favorites row, the user's
   // playlists, and the favorite albums, each opening the shared track table.
   if app.active_source == Source::Qobuz {
