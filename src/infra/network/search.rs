@@ -55,7 +55,7 @@ async fn search_spotify_fallback(query: &str) -> Option<crate::core::app::Search
   #[cfg(test)]
   {
     let _ = query;
-    return None;
+    None
   }
   #[cfg(not(test))]
   {

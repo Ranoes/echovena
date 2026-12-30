@@ -446,7 +446,7 @@ async fn load_subsonic_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str) {
 /// drill-down is a tracked follow-up.
 async fn connect_mornye_client() -> Option<(crate::sources::lossless_relay::mornye_client::MornyeClient, String)> {
   #[cfg(test)]
-  { return None; }
+  { None }
   #[cfg(not(test))]
   {
     let reg = crate::config::providers::ProviderRegistry::load_or_create_default().ok()?;
