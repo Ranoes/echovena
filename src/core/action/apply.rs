@@ -267,6 +267,7 @@ impl App {
       }
       Action::OpenLibrary(target) => self.open_library_section(target),
       Action::SelectSource(source) => {
+        self.clear_live_search();
         self.set_active_source(source);
         self.load_source_sidebar(source);
         if source == crate::core::source::Source::Spotify {

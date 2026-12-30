@@ -171,8 +171,13 @@ pub fn handler(key: Key, app: &mut App) {
           process_input(app, input_str);
         } else {
           // Normal search query: DO NOT auto-play the top result.
-          // Transfer live search results to main search results panel and focus it
-          if !app.live_search_items.is_empty() {
+          // Only transfer YouTube live search results when YouTube / LosslessRelay is active;
+          // other sources (Subsonic, Radio, Spotify, Qobuz) must dispatch SearchActiveSource.
+          let use_live_youtube = matches!(
+            app.active_source,
+            crate::core::source::Source::YouTube | crate::core::source::Source::LosslessRelay
+          );
+          if use_live_youtube && !app.live_search_items.is_empty() {
             let tracks: Vec<TrackInfo> = app.live_search_items.iter().map(|it| it.to_track_info()).collect();
             let total = tracks.len() as u32;
             let res = crate::core::app::SearchResult {
@@ -189,15 +194,23 @@ pub fn handler(key: Key, app: &mut App) {
             app.set_search_results(res);
             let idx = app.live_search_selected_index.min(app.live_search_items.len().saturating_sub(1));
             app.view.search_selected_tracks_index = Some(idx);
+            app.view.search_selected_block = SearchResultBlock::SongSearch;
+            app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
+            app.set_current_route_state(
+              Some(ActiveBlock::SearchResultBlock),
+              Some(ActiveBlock::SearchResultBlock),
+            );
           } else if !input_str.trim().is_empty() {
+            app.clear_live_search();
             process_input(app, input_str);
+          } else {
+            app.view.search_selected_block = SearchResultBlock::SongSearch;
+            app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
+            app.set_current_route_state(
+              Some(ActiveBlock::SearchResultBlock),
+              Some(ActiveBlock::SearchResultBlock),
+            );
           }
-          app.view.search_selected_block = SearchResultBlock::SongSearch;
-          app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
-          app.set_current_route_state(
-            Some(ActiveBlock::SearchResultBlock),
-            Some(ActiveBlock::SearchResultBlock),
-          );
         }
       } else {
         process_input(app, input_str);
@@ -987,6 +1000,34 @@ mod tests {
         "https://open.spotify.com/playlist/1cJ6lPBYj2fscs0kqBHsVV?si=OdwuJsbsSeuUAOadehng3A";
       let (_, matched) = spotify_resource_id(URL_BASE, playlist_url, "/", "album");
       assert!(!matched);
+    }
+
+    #[test]
+    fn subsonic_search_does_not_trigger_youtube_live_search_and_submits_active_source() {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(
+        tx,
+        crate::core::user_config::UserConfig::new(),
+        Some(std::time::SystemTime::now()),
+      );
+      app.apply(crate::core::action::Action::SelectSource(
+        crate::core::source::Source::Subsonic,
+      ));
+      // Drain the sidebar load event from SelectSource
+      while rx.try_recv().is_ok() {}
+
+      app.view.input_context = InputContext::GlobalSearch;
+      handler(Key::Char('a'), &mut app);
+      assert!(
+        !app.live_search_loading,
+        "Subsonic must not start YouTube live search on keystroke"
+      );
+
+      handler(Key::Enter, &mut app);
+      assert!(
+        rx.try_recv().is_ok(),
+        "Enter on Subsonic must dispatch SearchActiveSource instead of copying YouTube results"
+      );
     }
   }
 }

@@ -328,6 +328,13 @@ impl App {
   }
 
   pub fn trigger_live_search(&mut self) {
+    if !matches!(
+      self.active_source,
+      crate::core::source::Source::YouTube | crate::core::source::Source::LosslessRelay
+    ) {
+      self.clear_live_search();
+      return;
+    }
     let query: String = self.view.input.iter().collect();
     let trimmed = query.trim();
     if trimmed.is_empty() {
