@@ -90,35 +90,47 @@ impl App {
         let country = self.get_user_country();
         self.dispatch(IoEvent::GetSearchResults(query, country));
       }
-      Action::SearchActiveSource(query) => match self.active_source {
-        crate::core::source::Source::Subsonic => {
-          self.dispatch(IoEvent::GetSubsonicSearchResults(query));
-        }
-        crate::core::source::Source::Radio => {
-          self.dispatch(IoEvent::GetRadioSearchResults(query));
-        }
-        crate::core::source::Source::YouTube => {
-          self.dispatch(IoEvent::GetYouTubeSearchResults(query));
-        }
-        crate::core::source::Source::Qobuz => {
-          self.dispatch(IoEvent::GetQobuzSearchResults(query));
-        }
-        crate::core::source::Source::AppleMusic => {
-          self.browse_apple_music(crate::infra::apple_music::Browse::Search(query));
-        }
-        crate::core::source::Source::Local => {
-          self.set_status_message(
-            "Local PC mode scans your music folder — open Local Files from Quick Menu or press i to switch source.".to_string(),
-            5,
-          );
-          self.push_navigation_stack(
-            crate::core::app::RouteId::LocalBrowser,
-            crate::core::app::ActiveBlock::LocalBrowser,
-          );
-        }
-        crate::core::source::Source::LosslessRelay | crate::core::source::Source::Spotify => {
-          let country = self.get_user_country();
-          self.dispatch(IoEvent::GetSearchResults(query, country));
+      Action::SearchActiveSource(query) => {
+        self.clear_search_results();
+        match self.active_source {
+          crate::core::source::Source::Subsonic => {
+            let trimmed = query.trim();
+            if trimmed.is_empty() {
+              self.set_status_message("Listing all Mornye server tracks...".to_string(), 15);
+            } else {
+              self.set_status_message(format!("Searching Mornye for '{}'...", trimmed), 15);
+            }
+            self.dispatch(IoEvent::GetSubsonicSearchResults(query));
+          }
+          crate::core::source::Source::Radio => {
+            self.dispatch(IoEvent::GetRadioSearchResults(query));
+          }
+          crate::core::source::Source::YouTube => {
+            self.dispatch(IoEvent::GetYouTubeSearchResults(query));
+          }
+          crate::core::source::Source::Qobuz => {
+            self.dispatch(IoEvent::GetQobuzSearchResults(query));
+          }
+          crate::core::source::Source::AppleMusic => {
+            self.browse_apple_music(crate::infra::apple_music::Browse::Search(query));
+          }
+          crate::core::source::Source::Local => {
+            let trimmed = query.trim();
+            if trimmed.is_empty() {
+              self.set_status_message("Listing all Local Library tracks...".to_string(), 10);
+            } else {
+              self.set_status_message(format!("Searching Local Library for '{}'...", trimmed), 10);
+            }
+            self.dispatch(IoEvent::GetLocalSearchResults(query));
+          }
+          crate::core::source::Source::LosslessRelay | crate::core::source::Source::Spotify => {
+            let trimmed = query.trim();
+            if !trimmed.is_empty() {
+              self.set_status_message(format!("Searching Spotify for '{}'...", trimmed), 15);
+            }
+            let country = self.get_user_country();
+            self.dispatch(IoEvent::GetSearchResults(query, country));
+          }
         }
       },
       Action::SearchPlaylistTracks { playlist_id, query } => {
@@ -276,6 +288,7 @@ impl App {
       Action::OpenLibrary(target) => self.open_library_section(target),
       Action::SelectSource(source) => {
         self.clear_live_search();
+        self.clear_search_results();
         self.set_active_source(source);
         self.load_source_sidebar(source);
         if source == crate::core::source::Source::Spotify {

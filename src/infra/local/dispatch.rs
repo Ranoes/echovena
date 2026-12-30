@@ -60,6 +60,10 @@ pub async fn route_local_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       load_local_tracks(app, uri).await;
       true
     }
+    IoEvent::GetLocalSearchResults(query) => {
+      run_local_search(app, query).await;
+      true
+    }
     // Start playing a folder of local files: queue every track and start at the
     // selected offset. `on_enter` for a LocalPlaylist sends the whole folder
     // this way so Next/Previous/auto-advance have a queue to move through.
@@ -739,6 +743,45 @@ async fn music_root(app: &Arc<Mutex<App>>) -> Option<String> {
 ///
 /// `LocalSource`'s methods are async but do blocking filesystem I/O, so they run
 /// on the blocking pool (via `block_on`) rather than stalling the executor.
+/// Search all tracks across the local music root by title, artist, or album.
+async fn run_local_search(app: &Arc<Mutex<App>>, query: &str) {
+  let Some(root) = music_root(app).await else {
+    return;
+  };
+  let q = query.trim().to_lowercase();
+  let result = tokio::task::spawn_blocking(move || {
+    let src = LocalSource::new(root);
+    let playlists = futures::executor::block_on(src.playlists())?;
+    let mut matched = Vec::new();
+    for pl in playlists {
+      if let Ok(tracks) = futures::executor::block_on(src.tracks(&pl.uri)) {
+        for t in tracks {
+          if q.is_empty()
+            || t.name.to_lowercase().contains(&q)
+            || t.album.to_lowercase().contains(&q)
+            || t.artists.iter().any(|a| a.to_lowercase().contains(&q))
+          {
+            matched.push(t);
+          }
+        }
+      }
+    }
+    Ok::<_, anyhow::Error>(matched)
+  })
+  .await;
+  match result {
+    Ok(Ok(tracks)) => {
+      app.lock().await.show_source_search_tracks(query, tracks);
+    }
+    Ok(Err(e)) => {
+      set_error(app, format!("Local search failed: {e}")).await;
+    }
+    Err(e) => {
+      set_error(app, format!("Local search task failed: {e}")).await;
+    }
+  }
+}
+
 async fn load_local_playlists(app: &Arc<Mutex<App>>) {
   let Some(root) = music_root(app).await else {
     return;

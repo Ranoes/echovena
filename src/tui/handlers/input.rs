@@ -200,7 +200,12 @@ pub fn handler(key: Key, app: &mut App) {
               Some(ActiveBlock::SearchResultBlock),
               Some(ActiveBlock::SearchResultBlock),
             );
-          } else if !input_str.trim().is_empty() {
+          } else if !input_str.trim().is_empty()
+            || matches!(
+              app.active_source,
+              crate::core::source::Source::Subsonic | crate::core::source::Source::Local
+            )
+          {
             app.clear_live_search();
             process_input(app, input_str);
           } else {
@@ -254,8 +259,13 @@ fn process_input(app: &mut App, input: String) {
     return;
   }
 
-  // Don't do anything if there is no input
-  if input.is_empty() {
+  // Allow blank Enter on Mornye/Subsonic and Local to list the full library.
+  if input.trim().is_empty()
+    && !matches!(
+      app.active_source,
+      crate::core::source::Source::Subsonic | crate::core::source::Source::Local
+    )
+  {
     return;
   }
 

@@ -1624,11 +1624,13 @@ fn search_active_source_routes_by_the_active_source() {
     Ok(IoEvent::GetSearchResults(q, _)) if q == "coltrane"
   ));
 
-  // Local opens LocalBrowser instead of firing Spotify Web API search.
+  // Local dispatches local folder search.
   app.active_source = Source::Local;
   app.apply(Action::SearchActiveSource(query));
-  assert!(rx.try_recv().is_err());
-  assert_eq!(app.get_current_route().id, RouteId::LocalBrowser);
+  assert!(matches!(
+    rx.try_recv(),
+    Ok(IoEvent::GetLocalSearchResults(q)) if q == "coltrane"
+  ));
 }
 
 #[test]

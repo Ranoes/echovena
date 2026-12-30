@@ -286,6 +286,14 @@ impl App {
     self.display_revisions.bump(DisplayDomain::Search);
   }
 
+  /// Clear cached search pages and selection cursors (e.g. when switching sources).
+  pub(crate) fn clear_search_results(&mut self) {
+    self.search_results = SearchResult::default();
+    self.view.search_selected_tracks_index = None;
+    self.view.search_selected_block = SearchResultBlock::Empty;
+    self.display_revisions.bump(DisplayDomain::Search);
+  }
+
   /// Keep every search cursor inside its page after the pages were replaced:
   /// a shorter page must never leave a cursor past its end.
   fn clamp_search_cursors(&mut self) {

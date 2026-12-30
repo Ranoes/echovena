@@ -449,11 +449,23 @@ async fn connect_mornye_client() -> Option<(crate::sources::lossless_relay::morn
   { None }
   #[cfg(not(test))]
   {
-    let reg = crate::config::providers::ProviderRegistry::load_or_create_default().ok()?;
-    let p = reg.audio_providers.into_iter().find(|p| p.enabled && p.provider_type == "mornye-rest-api")?;
+    let reg = match crate::config::providers::ProviderRegistry::load_or_create_default() {
+      Ok(r) => r,
+      Err(e) => { log::warn!("[mornye] failed to load providers.json: {e:#}"); return None; }
+    };
+    let Some(p) = reg.audio_providers.into_iter().find(|p| p.enabled && p.provider_type == "mornye-rest-api") else {
+      log::warn!("[mornye] no enabled mornye-rest-api provider in providers.json");
+      return None;
+    };
     let env_name = p.token_env.as_deref().unwrap_or("ECHOVENA_MORNYE_TOKEN");
     let tok = std::env::var(env_name).ok();
-    let client = crate::sources::lossless_relay::mornye_client::MornyeClient::connect(&p.candidate_urls(), tok).await.ok()?;
+    if tok.as_deref().is_none_or(|t| t.trim().is_empty()) {
+      log::warn!("[mornye] env var {env_name} is unset or empty");
+    }
+    let client = match crate::sources::lossless_relay::mornye_client::MornyeClient::connect(&p.candidate_urls(), tok).await {
+      Ok(c) => c,
+      Err(e) => { log::warn!("[mornye] failed to connect: {e:#}"); return None; }
+    };
     let q = p.quality.unwrap_or_else(|| "LOSSLESS".to_string());
     Some((client, q))
   }
@@ -466,8 +478,9 @@ async fn search_mornye_catalog_tracks(query: &str) -> Vec<crate::core::plugin_ap
   let Some((client, _)) = connect_mornye_client().await else {
     return Vec::new();
   };
-  let Ok(items) = client.search_catalog_tracks(query, 20).await else {
-    return Vec::new();
+  let items = match client.search_catalog_tracks(query, 20).await {
+    Ok(v) => v,
+    Err(e) => { log::warn!("[mornye] /api/v1/search failed for '{query}': {e:#}"); return Vec::new(); }
   };
   items.into_iter().filter(|t| !t.external_url.is_empty()).map(|t| {
     let artists: Vec<String> = t.artists.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -524,15 +537,20 @@ async fn run_subsonic_search(app: &Arc<Mutex<App>>, query: &str) {
         .show_source_search_tracks(query, results.tracks);
     }
     Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .subsonic_search_failed(&e.to_string()),
-      )
-      .await
+      if !catalog_tracks.is_empty() {
+        log::warn!("[subsonic] search3.view failed ({e:#}), showing Mornye catalog results");
+        app.lock().await.show_source_search_tracks(query, catalog_tracks);
+      } else {
+        set_error(
+          app,
+          crate::infra::app_strings(app)
+            .await
+            .status
+            .infra
+            .subsonic_search_failed(&e.to_string()),
+        )
+        .await
+      }
     }
   }
 }

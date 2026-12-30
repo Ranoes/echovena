@@ -51,7 +51,7 @@ pub trait SearchNetwork {
   async fn search_tracks_for_playlist(&mut self, search_term: String);
 }
 
-async fn search_spotify_fallback(query: &str) -> Option<crate::core::app::SearchResult> {
+async fn search_spotify_fallback(query: &str) -> Option<Vec<TrackInfo>> {
   #[cfg(test)]
   {
     let _ = query;
@@ -63,48 +63,106 @@ async fn search_spotify_fallback(query: &str) -> Option<crate::core::app::Search
     if trimmed.is_empty() {
       return None;
     }
-    let reg = crate::config::providers::ProviderRegistry::load_or_create_default().ok()?;
-    let p = reg.audio_providers.into_iter().find(|p| p.enabled && p.provider_type == "mornye-rest-api")?;
-    let env_name = p.token_env.as_deref().unwrap_or("ECHOVENA_MORNYE_TOKEN");
-    let tok = std::env::var(env_name).ok();
-    let client = crate::sources::lossless_relay::mornye_client::MornyeClient::connect(&p.candidate_urls(), tok).await.ok()?;
-    let items = client.search_catalog_tracks(trimmed, 20).await.ok()?;
-    if items.is_empty() {
-      return None;
-    }
-    let tracks: Vec<TrackInfo> = items.into_iter().map(|t| {
-      let artists = t.artists.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-      TrackInfo {
-        generated_name: None,
-        uri: Some(format!("spotify:track:{}", t.id)),
-        name: t.title,
-        artists,
-        album: t.album,
-        duration_ms: t.duration_ms,
-        id: Some(t.id),
-        album_id: None,
-        artist_refs: Vec::new(),
-        is_playable: true,
-        is_local: false,
-        track_number: t.track_number,
-        explicit: t.is_explicit,
-        image_url: t.cover_url,
-        release_date: (!t.release_date.is_empty()).then_some(t.release_date),
+    // 1. Mornye /api/v1/search (returns real Spotify catalog metadata with zero 429)
+    if let Ok(reg) = crate::config::providers::ProviderRegistry::load_or_create_default() {
+      if let Some(p) = reg.audio_providers.into_iter().find(|p| p.enabled && p.provider_type == "mornye-rest-api") {
+        let env_name = p.token_env.as_deref().unwrap_or("ECHOVENA_MORNYE_TOKEN");
+        let tok = std::env::var(env_name).ok();
+        match crate::sources::lossless_relay::mornye_client::MornyeClient::connect(&p.candidate_urls(), tok).await {
+          Ok(client) => match client.search_catalog_tracks(trimmed, 20).await {
+            Ok(items) if !items.is_empty() => {
+              let tracks: Vec<TrackInfo> = items.into_iter().map(|t| {
+                let artists = t.artists.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                TrackInfo {
+                  generated_name: None,
+                  uri: Some(format!("spotify:track:{}", t.id)),
+                  name: t.title,
+                  artists,
+                  album: t.album,
+                  duration_ms: t.duration_ms,
+                  id: Some(t.id),
+                  album_id: None,
+                  artist_refs: Vec::new(),
+                  is_playable: true,
+                  is_local: false,
+                  track_number: t.track_number,
+                  explicit: t.is_explicit,
+                  image_url: t.cover_url,
+                  release_date: (!t.release_date.is_empty()).then_some(t.release_date),
+                }
+              }).collect();
+              return Some(tracks);
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("[spotify-search] Mornye /api/v1/search failed: {e:#}"),
+          },
+          Err(e) => log::warn!("[spotify-search] Mornye connect failed: {e:#}"),
+        }
       }
-    }).collect();
-    let count = tracks.len() as u32;
-    Some(crate::core::app::SearchResult {
-      tracks: Some(crate::core::pagination::Paged {
-        items: tracks,
-        limit: count,
-        total: count,
-        offset: 0,
-        next: None,
-        previous: None,
-      }),
-      query: Some(query.to_string()),
-      ..Default::default()
-    })
+    }
+    // 2. Saved Spotify OAuth bearer token -> api.spotify.com/v1/search
+    #[cfg(feature = "spotify-session")]
+    if let Ok(Some(token)) = crate::infra::spotify::credentials::refresh_saved_spotify_oauth().await {
+      let client = reqwest::Client::new();
+      let resp = client
+        .get("https://api.spotify.com/v1/search")
+        .query(&[("q", trimmed), ("type", "track"), ("limit", "20")])
+        .bearer_auth(token)
+        .send()
+        .await;
+      if let Ok(r) = resp {
+        if r.status().is_success() {
+          if let Ok(val) = r.json::<serde_json::Value>().await {
+            let tracks: Vec<TrackInfo> = val
+              .pointer("/tracks/items")
+              .and_then(|v| v.as_array())
+              .map(|arr| {
+                arr.iter().filter_map(|item| {
+                  let id = item.get("id")?.as_str()?.to_string();
+                  let name = item.get("name")?.as_str()?.to_string();
+                  let artists = item.get("artists").and_then(|a| a.as_array()).map(|a| {
+                    a.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str()).map(str::to_string)).collect()
+                  }).unwrap_or_default();
+                  let album = item.pointer("/album/name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                  let duration_ms = item.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                  let image_url = item.pointer("/album/images/0/url").and_then(|v| v.as_str()).map(str::to_string);
+                  Some(TrackInfo {
+                    generated_name: None,
+                    uri: Some(format!("spotify:track:{id}")),
+                    name,
+                    artists,
+                    album,
+                    duration_ms,
+                    id: Some(id),
+                    album_id: None,
+                    artist_refs: Vec::new(),
+                    is_playable: true,
+                    is_local: false,
+                    track_number: item.get("track_number").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    explicit: item.get("explicit").and_then(|v| v.as_bool()).unwrap_or(false),
+                    image_url,
+                    release_date: None,
+                  })
+                }).collect()
+              })
+              .unwrap_or_default();
+            if !tracks.is_empty() {
+              return Some(tracks);
+            }
+          }
+        } else {
+          log::warn!("[spotify-search] OAuth /v1/search returned HTTP {}", r.status());
+        }
+      }
+    }
+    // 3. Guaranteed fallback: YouTube InnerTube Music search
+    let yt = crate::sources::youtube_search::InnerTubeClient::new();
+    if let Ok(items) = yt.search(trimmed, crate::sources::youtube_search::SearchScope::Music).await {
+      if !items.is_empty() {
+        return Some(items.into_iter().map(|it| it.to_track_info()).collect());
+      }
+    }
+    None
   }
 }
 
@@ -114,6 +172,20 @@ impl SearchNetwork for Network {
     // available_markets field, but rspotify 0.14 models require it for tracks/albums.
     // We'll handle null playlist fields by searching playlists separately without requiring all fields.
     let _country = country;
+
+    if self.spotify.is_none() {
+      if let Some(tracks) = search_spotify_fallback(&search_term).await {
+        let mut app = self.app.lock().await;
+        app.show_source_search_tracks(&search_term, tracks);
+        app.plugin_data_generations.bump(crate::core::app::PluginDataKind::Search);
+        app.is_loading = false;
+        return;
+      }
+      let mut app = self.app.lock().await;
+      app.is_loading = false;
+      app.set_status_message(format!("No Spotify search results found for '{}'", search_term.trim()), 5);
+      return;
+    }
 
     let base_query = |search_type: &str| {
       vec![
@@ -146,9 +218,9 @@ impl SearchNetwork for Network {
     let track_result = match track_search {
       Ok(res) => Some(res.tracks),
       Err(e) => {
-        if let Some(fallback) = search_spotify_fallback(&search_term).await {
+        if let Some(tracks) = search_spotify_fallback(&search_term).await {
           let mut app = self.app.lock().await;
-          app.set_search_results(fallback);
+          app.show_source_search_tracks(&search_term, tracks);
           app.plugin_data_generations.bump(crate::core::app::PluginDataKind::Search);
           return;
         }

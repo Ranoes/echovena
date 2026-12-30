@@ -231,6 +231,9 @@ pub enum IoEvent {
   /// feature); without it the event is an inert no-op.
   #[cfg_attr(not(feature = "local-files"), allow(dead_code))]
   GetLocalTracks(String),
+  /// Search tracks inside the local music directory (handled by
+  /// `infra::local::dispatch`; a no-op on the Spotify network).
+  GetLocalSearchResults(String),
   /// List the user's Subsonic server playlists (handled by
   /// `infra::subsonic::dispatch`; a no-op on the Spotify network).
   GetSubsonicPlaylists,
@@ -559,6 +562,7 @@ impl Network {
         | IoEvent::PartyPlaybackCommand(_)
         | IoEvent::GetLocalPlaylists
         | IoEvent::GetLocalTracks(_)
+        | IoEvent::GetLocalSearchResults(_)
         | IoEvent::GetSubsonicPlaylists
         | IoEvent::GetSubsonicTracks(_)
         | IoEvent::GetSubsonicSearchResults(_)
@@ -686,7 +690,7 @@ impl Network {
     let is_playback_poll = matches!(io_event, IoEvent::GetCurrentPlayback);
 
     if !bypass_auth {
-      if self.spotify.is_none() {
+      if self.spotify.is_none() && !matches!(io_event, IoEvent::GetSearchResults(..)) {
         let is_spotify_active = {
           let app = self.app.lock().await;
           app.active_source == Source::Spotify
@@ -1120,7 +1124,9 @@ impl Network {
       }
       // Local-files browse events are handled by infra::local::dispatch before
       // reaching the network; they only arrive here when the feature is off.
-      IoEvent::GetLocalPlaylists | IoEvent::GetLocalTracks(_) => {}
+      IoEvent::GetLocalPlaylists
+      | IoEvent::GetLocalTracks(_)
+      | IoEvent::GetLocalSearchResults(_) => {}
       // Subsonic browse/search events are handled by infra::subsonic::dispatch
       // before reaching the network; they only arrive here when the feature is off.
       IoEvent::GetSubsonicPlaylists
