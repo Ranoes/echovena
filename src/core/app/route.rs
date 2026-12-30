@@ -327,7 +327,7 @@ impl App {
     self.dispatch(IoEvent::GetSubsonicPlaylists);
   }
 
-  /// Store the latest background playlist sync summary without writing pp.view outside core/app or 	ui.
+  /// Store the latest background playlist sync summary without writing `app.view` outside `core/app` or `tui`.
   pub(crate) fn set_playlist_sync_summary(&mut self, summary: String) {
     self.view.last_playlist_sync_summary = Some(summary);
     self.display_revisions.bump(DisplayDomain::PlaylistSync);
