@@ -317,3 +317,11 @@ impl crate::core::onboarding::Onboarding for ScriptedOnboarding {
     Ok(confirm_answer(&answer))
   }
 }
+
+/// Seed a temporary `state.yml` path so tests never touch the developer's real state file.
+#[cfg(feature = "local-files")]
+pub(crate) fn seed_state_path(app: &mut App) -> tempfile::TempDir {
+  let dir = tempfile::tempdir().unwrap();
+  app.state_path = Some(dir.path().join("state.yml"));
+  dir
+}

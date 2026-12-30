@@ -580,9 +580,9 @@ mod localization_tests {
   #[tokio::test]
   async fn localized_source_setup_preserves_the_source_identity() {
     for (language, expected) in [
-      (Language::En, "\nStarting echovena with Internet Radio as your source. Press `d` anytime to switch or to log in to Spotify.\n"),
-      (Language::ZhHans, "\n正在以 网络电台 为音源启动 echovena。随时按 `d` 切换音源或登录 Spotify。\n"),
-      (Language::ZhHant, "\n正在以 網路電台 為來源啟動 echovena。隨時按 `d` 切換來源或登入 Spotify。\n"),
+      (Language::En, "\nStarting echovena with Internet Radio as your source. Press `i` anytime to switch or to log in to Spotify.\n"),
+      (Language::ZhHans, "\n正在以 网络电台 为音源启动 echovena。随时按 `i` 切换音源或登录 Spotify。\n"),
+      (Language::ZhHant, "\n正在以 網路電台 為來源啟動 echovena。隨時按 `i` 切換來源或登入 Spotify。\n"),
     ] {
       let dir = tempfile::tempdir().unwrap();
       let state_path = dir.path().join("state.yml");

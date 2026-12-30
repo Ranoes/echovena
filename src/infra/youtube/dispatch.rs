@@ -1748,6 +1748,15 @@ pub(crate) async fn refetch_active_karaoke_lyrics(
 ) {
   let (title, artist, duration_ms, isrc, _provider_idx) = {
     let guard = app.lock().await;
+    #[cfg(feature = "subsonic")]
+    let active_sub = guard.subsonic_playback.as_ref();
+    #[cfg(not(feature = "subsonic"))]
+    let active_sub: Option<&()> = None;
+    #[cfg(feature = "local-files")]
+    let active_local = guard.local_playback.as_ref();
+    #[cfg(not(feature = "local-files"))]
+    let active_local: Option<&()> = None;
+
     let playing = if let Some(queue_track) = if let Some(crate::infra::queue::QueueNowPlaying::Decoded(d)) = guard.queue_now.as_ref() {
       Some(&d.track)
     } else if let Some(crate::infra::queue::QueueNowPlaying::Spotify { track }) = guard.queue_now.as_ref() {
@@ -1756,30 +1765,26 @@ pub(crate) async fn refetch_active_karaoke_lyrics(
       None
     } {
       Some((queue_track.name.clone(), queue_track.artists.join(", "), if queue_track.duration_ms > 0 { Some(queue_track.duration_ms) } else { None }, None))
-    } else if let Some(sub) = {
-      #[cfg(feature = "subsonic")]
-      { guard.subsonic_playback.as_ref() }
-      #[cfg(not(feature = "subsonic"))]
-      { None::<&()> }
-    } {
+    } else if let Some(sub) = active_sub {
       #[cfg(feature = "subsonic")]
       {
         sub.current().map(|t| (t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, sub.isrc.clone()))
       }
       #[cfg(not(feature = "subsonic"))]
-      { None }
-    } else if let Some(_local) = {
-      #[cfg(feature = "local-files")]
-      { guard.local_playback.as_ref() }
-      #[cfg(not(feature = "local-files"))]
-      { None::<&()> }
-    } {
+      {
+        let _ = sub;
+        None
+      }
+    } else if let Some(local) = active_local {
       #[cfg(feature = "local-files")]
       {
-        Some((_local.name.clone(), _local.artists.clone(), if _local.duration_ms > 0 { Some(_local.duration_ms) } else { None }, _local.isrc.clone()))
+        Some((local.name.clone(), local.artists.clone(), if local.duration_ms > 0 { Some(local.duration_ms) } else { None }, local.isrc.clone()))
       }
       #[cfg(not(feature = "local-files"))]
-      { None }
+      {
+        let _ = local;
+        None
+      }
     } else if let Some(yt) = guard.youtube_playback.as_ref() {
       yt.current().map(|t| (t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, None))
     } else if let Some(l) = guard.lossless_playback.as_ref() {

@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(test)]
 const PARTY_NEEDS_SPOTIFY: &str =
-  "Listening Party needs Spotify. Press `d` and pick Spotify to log in.";
+  "Listening Party needs Spotify. Press `i` and pick Spotify to log in.";
 
 impl App {
   pub(crate) fn party_status(&self) -> &PartyStatus {

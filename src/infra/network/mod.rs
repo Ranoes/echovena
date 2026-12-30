@@ -2902,7 +2902,7 @@ mod tests {
     network.start_party(sync::ControlMode::HostOnly).await;
     assert_eq!(
       app.lock().await.status_message(),
-      Some("Spotify not connected. Press `d` and pick Spotify to log in.")
+      Some("Spotify not connected. Press `i` and pick Spotify to log in.")
     );
   }
 }

@@ -133,7 +133,7 @@ pub const EN: PopupStrings = PopupStrings {
   api_response: "Api response: ",
   playback_check: "If you are trying to play a track, please check that",
   check_premium: " 1. You have a Spotify Premium Account",
-  check_device: " 2. Your playback device is active and selected - press `d` to go to device selection menu",
+  check_device: " 2. Your playback device is active and selected - press `i` to go to source & device selection menu",
   check_spotifyd: " 3. If you're using spotifyd as a playback device, your device name must not contain spaces",
   playback_hint: "Hint: a playback device must be either an official spotify client or a light weight alternative such as spotifyd",
   error_back: "\nPress <Esc> to return",

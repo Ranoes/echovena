@@ -443,12 +443,13 @@ async fn run_subsonic_search(app: &Arc<Mutex<App>>, query: &str) {
   };
   match source.search(query).await {
     Ok(mut results) => {
-      if has_unknown_metadata(&results.tracks) && should_trigger_rescan() {
-        if source.start_scan().await.is_ok() {
-          tokio::time::sleep(Duration::from_millis(600)).await;
-          if let Ok(rescanned) = source.search(query).await {
-            results = rescanned;
-          }
+      if has_unknown_metadata(&results.tracks)
+        && should_trigger_rescan()
+        && source.start_scan().await.is_ok()
+      {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        if let Ok(rescanned) = source.search(query).await {
+          results = rescanned;
         }
       }
       app

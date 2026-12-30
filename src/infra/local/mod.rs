@@ -799,9 +799,15 @@ mod tests {
 
   #[test]
   fn uri_round_trip() {
-    let path = PathBuf::from("/home/user/music/track.mp3");
+    #[cfg(windows)]
+    let (path, expected) = (PathBuf::from(r"C:\music\track.mp3"), "file:///C:/music/track.mp3");
+    #[cfg(not(windows))]
+    let (path, expected) = (
+      PathBuf::from("/home/user/music/track.mp3"),
+      "file:///home/user/music/track.mp3",
+    );
     let uri = path_to_file_uri(&path);
-    assert_eq!(uri, "file:///home/user/music/track.mp3");
+    assert_eq!(uri, expected);
     let back = file_uri_to_path(&uri).unwrap();
     assert_eq!(back, path);
   }
@@ -1071,7 +1077,7 @@ mod tests {
     assert!(t.is_local, "track should be marked local");
     assert!(t.is_playable, "track should be playable");
     assert!(
-      t.uri.as_deref().map_or(false, |u| u.starts_with("file://")),
+      t.uri.as_deref().is_some_and(|u| u.starts_with("file://")),
       "track URI should be a file:// URI"
     );
   }
@@ -1361,7 +1367,7 @@ mod tests {
     // real player by building the queue fields directly is not possible
     // (player is required), so assert the underlying slice access contract that
     // current_uri relies on.
-    let queue = vec!["x".to_string(), "y".to_string()];
+    let queue = ["x".to_string(), "y".to_string()];
     assert_eq!(queue.get(1).map(String::as_str), Some("y"));
     assert_eq!(queue.get(5).map(String::as_str), None);
   }

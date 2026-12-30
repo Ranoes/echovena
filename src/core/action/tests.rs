@@ -1624,14 +1624,11 @@ fn search_active_source_routes_by_the_active_source() {
     Ok(IoEvent::GetSearchResults(q, _)) if q == "coltrane"
   ));
 
-  // Local falls into the Spotify branch, matching the search input's
-  // if-chain, which has no Local branch.
+  // Local opens LocalBrowser instead of firing Spotify Web API search.
   app.active_source = Source::Local;
   app.apply(Action::SearchActiveSource(query));
-  assert!(matches!(
-    rx.try_recv(),
-    Ok(IoEvent::GetSearchResults(_, None))
-  ));
+  assert!(rx.try_recv().is_err());
+  assert_eq!(app.get_current_route().id, RouteId::LocalBrowser);
 }
 
 #[test]
@@ -2247,14 +2244,14 @@ fn every_library_target_has_one_sidebar_row_with_a_distinct_label() {
       LibraryTarget::Podcasts
       | LibraryTarget::Friends
       | LibraryTarget::Albums
-      | LibraryTarget::Artists
-      | LibraryTarget::PlaylistSync => false,
+      | LibraryTarget::Artists => false,
       LibraryTarget::Discover
       | LibraryTarget::RecentlyPlayed
       | LibraryTarget::Stats
       | LibraryTarget::LikedSongs
       | LibraryTarget::SearchResults
       | LibraryTarget::Playlists
+      | LibraryTarget::PlaylistSync
       | LibraryTarget::Settings => true,
     };
     assert_eq!(

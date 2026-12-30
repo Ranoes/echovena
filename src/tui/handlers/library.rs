@@ -150,7 +150,7 @@ mod tests {
   #[test]
   fn enter_on_local_files_switches_source_and_opens_the_browser() {
     let (mut app, rx) = app_selecting(LibraryTarget::LocalFiles, Some(SystemTime::now()));
-    let _dir = seed_state_path(&mut app);
+    let _dir = crate::core::test_helpers::seed_state_path(&mut app);
     handler(Key::Enter, &mut app);
     assert_eq!(app.active_source, Source::Local);
     assert_eq!(app.runtime_state.active_source, Source::Local);

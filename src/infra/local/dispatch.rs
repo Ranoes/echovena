@@ -704,6 +704,7 @@ async fn set_error(app: &Arc<Mutex<App>>, message: String) {
 /// The configured music-library root, or `None` (with a status message) if it
 /// is unset.
 async fn music_root(app: &Arc<Mutex<App>>) -> Option<String> {
+  #[cfg_attr(test, allow(unused_mut))]
   let mut root = app
     .lock()
     .await

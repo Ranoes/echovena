@@ -10,7 +10,7 @@ const SPOTIFY_PARKED_STATUS: &str = "Press play to resume Spotify";
 /// The status shown when a Spotify-bound request finds no session.
 #[cfg(test)]
 pub(crate) const SPOTIFY_NOT_CONNECTED_STATUS: &str =
-  "Spotify not connected. Press `d` and pick Spotify to log in.";
+  "Spotify not connected. Press `i` and pick Spotify to log in.";
 
 /// Who owns the audio output, in the order the transport chains check.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
