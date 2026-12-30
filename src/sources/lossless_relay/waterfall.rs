@@ -186,6 +186,91 @@ impl LosslessWaterfall {
                         }
                     }
                 }
+                "opensubsonic" => {
+                    #[cfg(feature = "subsonic")]
+                    {
+                        let candidates = provider.candidate_urls();
+                        let pass_env = provider
+                            .password_env
+                            .as_deref()
+                            .unwrap_or("ECHOVENA_SUBSONIC_PASSWORD");
+                        let password = std::env::var(pass_env).unwrap_or_default();
+                        if password.is_empty() {
+                            log::debug!(
+                                "Skipping OpenSubsonic provider {}: env var {} is unset or empty",
+                                provider.id,
+                                pass_env
+                            );
+                            continue;
+                        }
+                        if candidates.is_empty() {
+                            log::debug!(
+                                "Skipping OpenSubsonic provider {}: no base_url/fallback_urls configured",
+                                provider.id
+                            );
+                            continue;
+                        }
+                        let username = provider
+                            .username
+                            .clone()
+                            .unwrap_or_else(|| "mornye".to_string());
+                        let preferred_format = if provider
+                            .supported_formats
+                            .iter()
+                            .any(|f| f == "FLAC_HIRES")
+                        {
+                            "FLAC_HIRES".to_string()
+                        } else {
+                            "FLAC_CD".to_string()
+                        };
+                        let query = format!("{} {}", track.artist, track.clean_title);
+
+                        match timeout(
+                            timeout_dur,
+                            self.resolve_via_opensubsonic(
+                                &provider.id,
+                                &candidates,
+                                &username,
+                                &password,
+                                &query,
+                                &preferred_format,
+                                track.duration_ms,
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(Ok(info)) => {
+                                let mut h = self.health.lock().await;
+                                h.record_success(&provider.id);
+                                return Ok(info);
+                            }
+                            Ok(Err(e)) => {
+                                log::warn!(
+                                    "OpenSubsonic provider {} failed: {}. Falling over...",
+                                    provider.id,
+                                    e
+                                );
+                                let mut h = self.health.lock().await;
+                                h.record_failure(&provider.id);
+                            }
+                            Err(_) => {
+                                log::warn!(
+                                    "OpenSubsonic provider {} timed out. Falling over...",
+                                    provider.id
+                                );
+                                let mut h = self.health.lock().await;
+                                h.record_failure(&provider.id);
+                            }
+                        }
+                    }
+                    #[cfg(not(feature = "subsonic"))]
+                    {
+                        log::debug!(
+                            "Skipping OpenSubsonic provider {}: built without `subsonic` feature",
+                            provider.id
+                        );
+                    }
+                }
                 "yt-dlp" => {
                     match timeout(timeout_dur, self.stream_via_ytdlp(track)).await {
                         Ok(Ok(info)) => {
@@ -207,6 +292,53 @@ impl LosslessWaterfall {
 
         // Final fallback: try yt-dlp even if not explicitly enabled in audio_providers
         self.stream_via_ytdlp(track).await
+    }
+
+    /// Resolves a track stream URL through an OpenSubsonic / Mornye `/rest` server,
+    /// probing candidate URLs (LAN -> Tailscale) for reachability first.
+    #[cfg(feature = "subsonic")]
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_via_opensubsonic(
+        &self,
+        provider_id: &str,
+        candidates: &[String],
+        username: &str,
+        password: &str,
+        query: &str,
+        format: &str,
+        duration_ms: i64,
+    ) -> Result<LosslessStreamInfo> {
+        use crate::core::source::Searcher;
+        use crate::infra::subsonic::{track_id_from_uri, SubsonicSource};
+        use crate::sources::lossless_relay::mornye_client::resolve_subsonic_base_url;
+
+        let active_url = resolve_subsonic_base_url(candidates).await?;
+        let source = SubsonicSource::new(active_url, username, password);
+        let results = source.search(query).await?;
+        let first = results
+            .tracks
+            .first()
+            .ok_or_else(|| anyhow!("no OpenSubsonic search match for '{}'", query))?;
+        let uri = first
+            .uri
+            .as_deref()
+            .ok_or_else(|| anyhow!("OpenSubsonic search result missing URI"))?;
+        let raw_id = track_id_from_uri(uri)?;
+        let stream_url = source.stream_url(raw_id);
+
+        Ok(LosslessStreamInfo {
+            provider_id: provider_id.to_string(),
+            stream_url,
+            format: format.to_string(),
+            bit_depth: if format == "FLAC_HIRES" { Some(24) } else { Some(16) },
+            sample_rate: if format == "FLAC_HIRES" { Some(96.0) } else { Some(44.1) },
+            bitrate_kbps: None,
+            duration_secs: Some(if first.duration_ms > 0 {
+                first.duration_ms as f64 / 1000.0
+            } else {
+                duration_ms as f64 / 1000.0
+            }),
+        })
     }
 
     /// Streams audio via yt-dlp (Opus 160 kbps)
@@ -355,11 +487,14 @@ mod tests {
                     enabled: true,
                     priority: 1,
                     base_url: Some(qobuz_url),
+                    fallback_urls: vec![],
                     catalog_url: None,
                     playback_url: None,
                     supported_formats: vec!["FLAC_HIRES".to_string()],
                     username: None,
                     password_env: None,
+                    token_env: None,
+                    quality: None,
                 },
                 crate::config::providers::AudioProviderConfig {
                     id: "tidal-mock".to_string(),
@@ -367,11 +502,14 @@ mod tests {
                     enabled: true,
                     priority: 2,
                     base_url: None,
+                    fallback_urls: vec![],
                     catalog_url: Some(tidal_url.clone()),
                     playback_url: Some(tidal_url),
                     supported_formats: vec!["FLAC_HIRES".to_string()],
                     username: None,
                     password_env: None,
+                    token_env: None,
+                    quality: None,
                 },
             ],
             lyric_providers: vec![],
@@ -408,5 +546,110 @@ mod tests {
         assert_eq!(stream_info.format, "FLAC_HIRES");
         assert_eq!(stream_info.stream_url, "https://streaming.example.com/stream.flac");
         assert_eq!(stream_info.bit_depth, Some(24));
+    }
+
+    #[cfg(feature = "subsonic")]
+    #[tokio::test]
+    async fn test_waterfall_opensubsonic_failover_and_stream_url() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let env_name = "ECHOVENA_TEST_SUBSONIC_PW_WATERFALL";
+        std::env::set_var(env_name, "test-pass");
+
+        // Primary URL: refused port (simulates unreachable LAN when away)
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_url = format!("http://{}", dead_listener.local_addr().unwrap());
+        drop(dead_listener);
+
+        // Fallback URL: mock Mornye OpenSubsonic server (/healthz + /rest/search3.view)
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fallback_url = format!("http://{}", listener.local_addr().unwrap());
+        let expected_prefix = format!("{}/rest/stream.view?", fallback_url);
+
+        let server = tokio::spawn(async move {
+            // 1. GET /healthz
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n1 = s1.read(&mut buf).await.unwrap();
+            let req1 = String::from_utf8_lossy(&buf[..n1]);
+            assert!(req1.starts_with("GET /healthz "));
+            let body1 = r#"{"ok":true}"#;
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body1.len(),
+                body1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+
+            // 2. GET /rest/search3.view
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let n2 = s2.read(&mut buf).await.unwrap();
+            let req2 = String::from_utf8_lossy(&buf[..n2]);
+            assert!(req2.contains("/rest/search3.view"));
+            let body2 = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"song":[{"id":"sp-track-99","title":"Demo Song","artist":"Demo Artist","album":"Demo Album","duration":180}]}}}"#;
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body2.len(),
+                body2
+            );
+            s2.write_all(resp2.as_bytes()).await.unwrap();
+        });
+
+        let registry = ProviderRegistry {
+            version: 1,
+            waterfall_timeout_ms: 4000,
+            max_concurrent_manifest_requests: 1,
+            audio_providers: vec![crate::config::providers::AudioProviderConfig {
+                id: "mornye-subsonic-mock".to_string(),
+                provider_type: "opensubsonic".to_string(),
+                enabled: true,
+                priority: 1,
+                base_url: Some(dead_url),
+                fallback_urls: vec![fallback_url],
+                catalog_url: None,
+                playback_url: None,
+                supported_formats: vec!["FLAC_CD".to_string()],
+                username: Some("mornye".to_string()),
+                password_env: Some(env_name.to_string()),
+                token_env: None,
+                quality: None,
+            }],
+            lyric_providers: vec![],
+            spotify_sp_dc: None,
+            youtube_cookies_path: None,
+            youtube_cookie: None,
+        };
+
+        let waterfall = LosslessWaterfall::new(registry);
+        let track = PlaylistTrack {
+            playlist_id: "pl:1".to_string(),
+            position: 0,
+            source_track_id: "spotify:track:99".to_string(),
+            raw_title: "Demo Song".to_string(),
+            clean_title: "Demo Song".to_string(),
+            artist: "Demo Artist".to_string(),
+            album: Some("Demo Album".to_string()),
+            duration_ms: 180_000,
+            isrc: None,
+            cover_art_url: None,
+        };
+        let resolved = ResolvedTrack {
+            source_track_id: "spotify:track:99".to_string(),
+            isrc: None,
+            qobuz_id: None,
+            tidal_id: None,
+            resolution_method: "auto".to_string(),
+            match_confidence: 1.0,
+        };
+
+        let stream_info = waterfall.resolve_stream(&track, &resolved).await.unwrap();
+        std::env::remove_var(env_name);
+        server.await.unwrap();
+
+        assert_eq!(stream_info.provider_id, "mornye-subsonic-mock");
+        assert_eq!(stream_info.format, "FLAC_CD");
+        assert!(stream_info.stream_url.starts_with(&expected_prefix));
+        assert!(stream_info.stream_url.contains("id=sp-track-99"));
     }
 }

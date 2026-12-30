@@ -49,13 +49,15 @@ pub enum DownloadSource {
   YouTubeOpus,
   TidalFlac,
   QobuzFlac,
+  MornyeServer,
 }
 
 impl DownloadSource {
-  pub const ALL: [DownloadSource; 3] = [
+  pub const ALL: [DownloadSource; 4] = [
     DownloadSource::YouTubeOpus,
     DownloadSource::TidalFlac,
     DownloadSource::QobuzFlac,
+    DownloadSource::MornyeServer,
   ];
 
   pub fn label(&self) -> &'static str {
@@ -63,6 +65,7 @@ impl DownloadSource {
       DownloadSource::YouTubeOpus => "YouTube Opus (160k Fast / Standard)",
       DownloadSource::TidalFlac => "Tidal FLAC (Bit-Perfect Hi-Res Lossless)",
       DownloadSource::QobuzFlac => "Qobuz FLAC (24-bit Studio Master Hi-Res)",
+      DownloadSource::MornyeServer => "Mornye Server (Self-Hosted Hybrid FLAC)",
     }
   }
 }

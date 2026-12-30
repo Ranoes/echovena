@@ -112,11 +112,16 @@ pub fn draw_relay_status_modal(f: &mut Frame<'_>, app: &App) {
         } else {
             Span::styled("Disabled", Style::default().fg(theme.inactive.into()))
         };
-        let endpoint = p
+        let base_endpoint = p
             .base_url
             .as_deref()
             .or(p.playback_url.as_deref())
             .unwrap_or("builtin CLI");
+        let endpoint = if p.fallback_urls.is_empty() {
+            base_endpoint.to_string()
+        } else {
+            format!("{} (+{} fallback)", base_endpoint, p.fallback_urls.len())
+        };
         let formats = if p.supported_formats.is_empty() {
             "-".to_string()
         } else {

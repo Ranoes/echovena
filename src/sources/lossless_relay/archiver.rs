@@ -335,6 +335,68 @@ pub async fn resolve_and_archive_track(
     resolve_and_archive_track_with_source(db, track, root, crate::core::source::DownloadSource::default()).await
 }
 
+/// Maps an EchoVena `source_track_id` to a remote URL accepted by Mornye's `/api/v1/downloads`.
+fn track_to_mornye_url(source_track_id: &str) -> Option<String> {
+    if let Some(id) = source_track_id.strip_prefix("spotify:track:") {
+        Some(format!("https://open.spotify.com/track/{id}"))
+    } else if let Some(vid) = source_track_id
+        .strip_prefix("yt:video:")
+        .or_else(|| source_track_id.strip_prefix("youtube:"))
+    {
+        Some(format!("https://www.youtube.com/watch?v={vid}"))
+    } else if source_track_id.starts_with("http://") || source_track_id.starts_with("https://") {
+        Some(source_track_id.to_string())
+    } else {
+        None
+    }
+}
+
+/// Attempts to fulfill a track download through an enabled `mornye-rest-api` provider
+/// (triggering `/api/v1/downloads` and waiting for completion), then resolves the resulting
+/// audio stream via `LosslessWaterfall` (OpenSubsonic `/rest`).
+async fn try_mornye_download_stream(
+    registry: &crate::config::providers::ProviderRegistry,
+    track: &PlaylistTrack,
+) -> Result<crate::sources::lossless_relay::qobuz_client::LosslessStreamInfo> {
+    use crate::sources::lossless_relay::mornye_client::MornyeClient;
+    use std::time::Duration;
+
+    let provider = registry
+        .audio_providers
+        .iter()
+        .find(|p| p.enabled && p.provider_type == "mornye-rest-api")
+        .ok_or_else(|| anyhow!("no enabled mornye-rest-api provider in providers.json"))?;
+
+    let candidates = provider.candidate_urls();
+    let token_env = provider
+        .token_env
+        .as_deref()
+        .unwrap_or("ECHOVENA_MORNYE_TOKEN");
+    let token = std::env::var(token_env).ok();
+    let quality = provider.quality.as_deref().unwrap_or("LOSSLESS");
+
+    if let Some(target_url) = track_to_mornye_url(&track.source_track_id) {
+        if let Ok(client) = MornyeClient::connect(&candidates, token).await {
+            if let Ok(job) = client.submit_download(&target_url, quality).await {
+                let _ = client
+                    .wait_for_download(&job.id, Duration::from_secs(2), Duration::from_secs(90))
+                    .await;
+            }
+        }
+    }
+
+    let waterfall = crate::sources::lossless_relay::waterfall::LosslessWaterfall::new(registry.clone());
+    let resolved = crate::sources::lossless_relay::resolver::ResolvedTrack {
+        source_track_id: track.source_track_id.clone(),
+        isrc: track.isrc.clone(),
+        qobuz_id: None,
+        tidal_id: None,
+        resolution_method: "auto".to_string(),
+        match_confidence: 1.0,
+    };
+    waterfall.resolve_stream(track, &resolved).await
+}
+
 /// Resolves audio honoring `download_source`, fetches cover art and lyrics, and writes the archived files to `root`.
 pub async fn resolve_and_archive_track_with_source(
     db: &Database,
@@ -342,9 +404,14 @@ pub async fn resolve_and_archive_track_with_source(
     root: &Path,
     download_source: crate::core::source::DownloadSource,
 ) -> Result<PathBuf> {
-    // 1. Try Token-gated LosslessWaterfall (Tidal/Qobuz FLAC) unless user specifically chose YouTubeOpus
+    // 1. Try Mornye Server (if selected) or Token-gated LosslessWaterfall (Tidal/Qobuz/OpenSubsonic FLAC)
+    // unless user specifically chose YouTubeOpus.
     let stream_res = if download_source == crate::core::source::DownloadSource::YouTubeOpus {
         Err(anyhow!("YouTube Opus selected by user configuration"))
+    } else if download_source == crate::core::source::DownloadSource::MornyeServer {
+        let registry = crate::config::providers::ProviderRegistry::load_or_create_default()
+            .unwrap_or_else(|_| crate::config::providers::ProviderRegistry::default_registry());
+        try_mornye_download_stream(&registry, track).await
     } else {
         let registry = crate::config::providers::ProviderRegistry::load_or_create_default()
             .unwrap_or_else(|_| crate::config::providers::ProviderRegistry::default_registry());
@@ -395,7 +462,9 @@ pub async fn resolve_and_archive_track_with_source(
                     format!("ytsearch1:{} {}", track.artist, track.clean_title)
                 };
 
-                let tmp_dir = std::env::temp_dir().join(format!("echovena_dl_{}_{}", std::process::id(), track.position));
+                let staging_root = crate::core::paths::audio_cache_dir()
+                    .unwrap_or_else(std::env::temp_dir);
+                let tmp_dir = staging_root.join(format!("echovena_dl_{}_{}", std::process::id(), track.position));
                 let _ = fs::create_dir_all(&tmp_dir);
                 let tmp_file = tmp_dir.join("download.opus");
                 let tmp_str = tmp_file.to_str().unwrap_or("download.opus");

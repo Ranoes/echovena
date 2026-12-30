@@ -47,6 +47,8 @@ pub struct AudioProviderConfig {
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
+    pub fallback_urls: Vec<String>,
+    #[serde(default)]
     pub catalog_url: Option<String>,
     #[serde(default)]
     pub playback_url: Option<String>,
@@ -56,6 +58,26 @@ pub struct AudioProviderConfig {
     pub username: Option<String>,
     #[serde(default)]
     pub password_env: Option<String>,
+    #[serde(default)]
+    pub token_env: Option<String>,
+    #[serde(default)]
+    pub quality: Option<String>,
+}
+
+impl AudioProviderConfig {
+    /// Returns ordered, deduplicated candidate base URLs (`base_url` followed by `fallback_urls`),
+    /// trimmed of trailing slashes and skipping empty strings.
+    pub fn candidate_urls(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let raw_iter = self.base_url.iter().chain(self.fallback_urls.iter());
+        for raw in raw_iter {
+            let trimmed = raw.trim().trim_end_matches('/');
+            if !trimmed.is_empty() && !out.iter().any(|u: &String| u == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -93,11 +115,14 @@ impl ProviderRegistry {
                     enabled: true,
                     priority: 1,
                     base_url: Some("http://127.0.0.1:8081".to_string()),
+                    fallback_urls: vec![],
                     catalog_url: None,
                     playback_url: None,
                     supported_formats: vec!["FLAC_HIRES".to_string(), "FLAC_CD".to_string()],
                     username: None,
                     password_env: None,
+                    token_env: None,
+                    quality: None,
                 },
                 AudioProviderConfig {
                     id: "tidal-hifi-primary".to_string(),
@@ -105,6 +130,7 @@ impl ProviderRegistry {
                     enabled: true,
                     priority: 2,
                     base_url: None,
+                    fallback_urls: vec![],
                     catalog_url: Some("http://127.0.0.1:8000".to_string()),
                     playback_url: Some("http://127.0.0.1:8000".to_string()),
                     supported_formats: vec![
@@ -114,6 +140,8 @@ impl ProviderRegistry {
                     ],
                     username: None,
                     password_env: None,
+                    token_env: None,
+                    quality: None,
                 },
                 AudioProviderConfig {
                     id: "local-hifi-subsonic".to_string(),
@@ -121,11 +149,29 @@ impl ProviderRegistry {
                     enabled: false,
                     priority: 3,
                     base_url: Some("http://127.0.0.1:8080".to_string()),
+                    fallback_urls: vec![],
                     catalog_url: None,
                     playback_url: None,
                     supported_formats: vec![],
                     username: Some("user".to_string()),
                     password_env: Some("ECHOVENA_SUBSONIC_PASSWORD".to_string()),
+                    token_env: None,
+                    quality: None,
+                },
+                AudioProviderConfig {
+                    id: "mornye-server".to_string(),
+                    provider_type: "mornye-rest-api".to_string(),
+                    enabled: false,
+                    priority: 4,
+                    base_url: Some("http://127.0.0.1:8000".to_string()),
+                    fallback_urls: vec![],
+                    catalog_url: None,
+                    playback_url: None,
+                    supported_formats: vec!["FLAC_HIRES".to_string(), "FLAC_CD".to_string()],
+                    username: None,
+                    password_env: None,
+                    token_env: Some("ECHOVENA_MORNYE_TOKEN".to_string()),
+                    quality: Some("LOSSLESS".to_string()),
                 },
                 AudioProviderConfig {
                     id: "ytdlp-fallback".to_string(),
@@ -133,11 +179,14 @@ impl ProviderRegistry {
                     enabled: true,
                     priority: 99,
                     base_url: None,
+                    fallback_urls: vec![],
                     catalog_url: None,
                     playback_url: None,
                     supported_formats: vec!["OPUS_160".to_string()],
                     username: None,
                     password_env: None,
+                    token_env: None,
+                    quality: None,
                 },
             ],
             lyric_providers: vec![
@@ -230,7 +279,39 @@ mod tests {
         let json = serde_json::to_string_pretty(&default_reg).unwrap();
         let parsed: ProviderRegistry = serde_json::from_str(&json).unwrap();
         assert_eq!(default_reg, parsed);
-        assert_eq!(parsed.audio_providers.len(), 4);
+        assert_eq!(parsed.audio_providers.len(), 5);
         assert_eq!(parsed.lyric_providers.len(), 5);
+    }
+
+    #[test]
+    fn test_legacy_audio_provider_deserialization_and_candidates() {
+        let legacy_json = r#"{
+            "id": "legacy-subsonic",
+            "type": "opensubsonic",
+            "enabled": true,
+            "priority": 3,
+            "base_url": "http://127.0.0.1:8080/"
+        }"#;
+        let parsed: AudioProviderConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.fallback_urls.is_empty());
+        assert_eq!(parsed.token_env, None);
+        assert_eq!(parsed.quality, None);
+        assert_eq!(parsed.candidate_urls(), vec!["http://127.0.0.1:8080"]);
+
+        let multi_json = r#"{
+            "id": "mornye-multi",
+            "type": "mornye-rest-api",
+            "enabled": true,
+            "priority": 4,
+            "base_url": "http://10.0.0.1:8000/",
+            "fallback_urls": ["", "http://10.0.0.1:8000", "http://100.64.0.1:8000/"],
+            "token_env": "ECHOVENA_MORNYE_TOKEN",
+            "quality": "LOSSLESS"
+        }"#;
+        let multi: AudioProviderConfig = serde_json::from_str(multi_json).unwrap();
+        assert_eq!(
+            multi.candidate_urls(),
+            vec!["http://10.0.0.1:8000", "http://100.64.0.1:8000"]
+        );
     }
 }

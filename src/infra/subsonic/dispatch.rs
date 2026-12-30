@@ -183,6 +183,11 @@ pub(crate) async fn build_source(app: &Arc<Mutex<App>>) -> Option<SubsonicSource
 }
 
 /// A source for the playlist sync, with the unconfigured case left to the caller.
+///
+/// Checks `behavior.subsonic_url` first (supporting comma-separated URLs and
+/// falling back to `providers.json` `fallback_urls`), and otherwise falls back to
+/// the first enabled `"opensubsonic"` provider in `providers.json`, probing
+/// candidate URLs (LAN -> Tailscale) for reachability.
 pub(crate) async fn build_sync_source(app: &Arc<Mutex<App>>) -> Result<SubsonicSource> {
   let (url, username, config_password) = {
     let guard = app.lock().await;
@@ -194,21 +199,65 @@ pub(crate) async fn build_sync_source(app: &Arc<Mutex<App>>) -> Result<SubsonicS
     )
   };
 
-  let Some(url) = url else {
+  let registry_provider = crate::config::providers::ProviderRegistry::load_or_create_default()
+    .ok()
+    .and_then(|reg| {
+      reg
+        .audio_providers
+        .into_iter()
+        .find(|p| p.enabled && p.provider_type == "opensubsonic")
+    });
+
+  let (candidates, resolved_username, pass_env) = if let Some(raw_url) = url {
+    let mut urls: Vec<String> = raw_url
+      .split(',')
+      .map(|s| s.trim().trim_end_matches('/').to_string())
+      .filter(|s| !s.is_empty())
+      .collect();
+    if let Some(ref p) = registry_provider {
+      for extra in p.fallback_urls.iter() {
+        let trimmed = extra.trim().trim_end_matches('/');
+        if !trimmed.is_empty() && !urls.iter().any(|u| u == trimmed) {
+          urls.push(trimmed.to_string());
+        }
+      }
+    }
+    let user = username
+      .or_else(|| registry_provider.as_ref().and_then(|p| p.username.clone()))
+      .unwrap_or_default();
+    let env_name = registry_provider
+      .as_ref()
+      .and_then(|p| p.password_env.clone())
+      .unwrap_or_else(|| PASSWORD_ENV.to_string());
+    (urls, user, env_name)
+  } else if let Some(p) = registry_provider {
+    let urls = p.candidate_urls();
+    if urls.is_empty() {
+      return Err(crate::core::playlist_sync::SyncReason::SubsonicNotConfigured.into());
+    }
+    let user = username.or(p.username).unwrap_or_default();
+    let env_name = p.password_env.unwrap_or_else(|| PASSWORD_ENV.to_string());
+    (urls, user, env_name)
+  } else {
     return Err(crate::core::playlist_sync::SyncReason::SubsonicNotConfigured.into());
   };
 
+  let active_url = if candidates.len() > 1 {
+    crate::sources::lossless_relay::mornye_client::resolve_subsonic_base_url(&candidates)
+      .await
+      .unwrap_or_else(|_| candidates[0].clone())
+  } else {
+    candidates.into_iter().next().unwrap_or_default()
+  };
+
   // Env override takes precedence over the plaintext config field.
-  let password = std::env::var(PASSWORD_ENV)
+  let password = std::env::var(&pass_env)
     .ok()
+    .or_else(|| std::env::var(PASSWORD_ENV).ok())
     .or(config_password)
     .unwrap_or_default();
 
-  Ok(SubsonicSource::new(
-    url,
-    username.unwrap_or_default(),
-    password,
-  ))
+  Ok(SubsonicSource::new(active_url, resolved_username, password))
 }
 
 /// Fetch the user's server playlists into `app.subsonic_playlists()`.
@@ -356,10 +405,26 @@ async fn acquire_player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlayer>> {
   }
 }
 
+/// Allocate a temp file inside EchoVena's persistent audio cache directory
+/// (`~/.cache/echovena/audio/`) to avoid Windows `%TEMP%` media-extension blocks.
+fn create_subsonic_tempfile() -> Result<NamedTempFile> {
+  if let Some(cache_dir) = crate::core::paths::audio_cache_dir() {
+    if std::fs::create_dir_all(&cache_dir).is_ok() {
+      if let Ok(tmp) = tempfile::Builder::new()
+        .prefix("echovena_subsonic_")
+        .tempfile_in(&cache_dir)
+      {
+        return Ok(tmp);
+      }
+    }
+  }
+  NamedTempFile::new().context("creating temp file for Subsonic stream")
+}
+
 /// Download a track's audio into a fresh tempfile. Must be awaited **without**
 /// holding the `App` lock (it can take seconds).
 async fn download_track(source: &SubsonicSource, track_id: &str) -> Result<NamedTempFile> {
-  let tmp = NamedTempFile::new().context("creating temp file for Subsonic stream")?;
+  let tmp = create_subsonic_tempfile()?;
   source.download_track(track_id, tmp.path()).await?;
   Ok(tmp)
 }

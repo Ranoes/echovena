@@ -1,6 +1,7 @@
 pub mod archiver;
 pub mod db;
 pub mod hifi_client;
+pub mod mornye_client;
 pub mod qobuz_client;
 pub mod resolver;
 pub mod ring_buffer;
