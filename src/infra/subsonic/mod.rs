@@ -115,6 +115,10 @@ pub struct SubsonicPlaybackState {
   /// A seek and pause to apply when the next track is staged (device
   /// recovery, the native queue's resume).
   pub resume_at: Option<crate::infra::queue::ResumePoint>,
+  /// Formatted delivered audio quality (e.g. `"FLAC 16/44.1"`).
+  pub quality: Option<String>,
+  /// Embedded or server-reported ISRC code for lyrics/metadata matching.
+  pub isrc: Option<String>,
 }
 
 impl SubsonicPlaybackState {
@@ -292,6 +296,32 @@ impl SubsonicSource {
     Ok(())
   }
 
+  /// Trigger a library rescan on the Subsonic / Mornye server (`startScan.view`).
+  /// Non-fatal if the server does not support scanning or rejects the request.
+  pub async fn start_scan(&self) -> Result<()> {
+    let url = self.endpoint_url("startScan.view");
+    self.fetch(&url).await?;
+    Ok(())
+  }
+
+  /// Fetch OpenSubsonic structured lyrics (`getLyricsBySongId.view`) and map them
+  /// onto a [`crate::lyrics::KaraokeTimeline`], preferring synced entries.
+  pub async fn get_structured_lyrics(
+    &self,
+    track_id: &str,
+  ) -> Result<Option<crate::lyrics::KaraokeTimeline>> {
+    let url = Self::append_param(
+      &self.endpoint_url("getLyricsBySongId.view"),
+      "id",
+      &url_encode(track_id),
+    );
+    let resp = self.fetch(&url).await?;
+    Ok(structured_lyrics_to_timeline(
+      resp.lyrics_list.as_ref(),
+      "mornye_subsonic",
+    ))
+  }
+
   /// The authenticated `stream.view` URL for a track id. The server transcodes
   /// to a playable container (MP3 by default); the response carries an audio
   /// content-type and supports HTTP range requests.
@@ -425,6 +455,297 @@ pub fn track_id_from_uri(uri: &str) -> Result<&str> {
   uri
     .strip_prefix(TRACK_PREFIX)
     .ok_or_else(|| anyhow!("Not a subsonic track URI: {}", uri))
+}
+
+/// Convert OpenSubsonic `lyricsList` into a [`crate::lyrics::KaraokeTimeline`],
+/// preferring synced lyrics over unsynced ones.
+pub(crate) fn structured_lyrics_to_timeline(
+  wrapper: Option<&types::LyricsListWrapper>,
+  provider: &str,
+) -> Option<crate::lyrics::KaraokeTimeline> {
+  let list = wrapper?;
+  let chosen = list
+    .structured_lyrics
+    .iter()
+    .find(|s| s.synced && !s.line.is_empty())
+    .or_else(|| list.structured_lyrics.iter().find(|s| !s.line.is_empty()))?;
+
+  let offset = chosen.offset;
+  let mut lines: Vec<crate::lyrics::KaraokeLine> = Vec::with_capacity(chosen.line.len());
+  for item in &chosen.line {
+    let start_ms = item.start.unwrap_or(0).saturating_add(offset).max(0);
+    lines.push(crate::lyrics::KaraokeLine {
+      text: item.value.clone(),
+      start_time_ms: start_ms,
+      end_time_ms: start_ms + 3000,
+      words: Vec::new(),
+      vocal_role: crate::lyrics::VocalRole::Lead1,
+      romanization: None,
+      translation: None,
+    });
+  }
+  if lines.is_empty() {
+    return None;
+  }
+  for i in 0..lines.len().saturating_sub(1) {
+    let next_start = lines[i + 1].start_time_ms;
+    if next_start > lines[i].start_time_ms {
+      lines[i].end_time_ms = next_start;
+    }
+  }
+  let mut timeline = crate::lyrics::KaraokeTimeline {
+    provider: provider.to_string(),
+    sync_type: if chosen.synced && chosen.line.iter().any(|l| l.start.is_some()) {
+      crate::lyrics::SyncType::Line
+    } else {
+      crate::lyrics::SyncType::Unsynced
+    },
+    lines,
+    raw_elrc: None,
+  };
+  timeline.ensure_romanization();
+  Some(timeline)
+}
+
+/// Embedded audio metadata, ISRC, lyrics, and quality extracted via `lofty`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct EmbeddedAudioMeta {
+  pub title: Option<String>,
+  pub artists: Vec<String>,
+  pub album: Option<String>,
+  pub track_number: Option<u32>,
+  pub year: Option<String>,
+  pub isrc: Option<String>,
+  pub lyrics_text: Option<String>,
+  pub duration_ms: u64,
+  pub quality: Option<String>,
+}
+
+/// Format audio properties (bit depth / sample rate / bitrate) into a compact badge.
+fn format_audio_quality(path: &std::path::Path, props: &lofty::properties::FileProperties) -> Option<String> {
+  let ext = path
+    .extension()
+    .and_then(|s| s.to_str())
+    .map(|s| s.to_ascii_uppercase())
+    .unwrap_or_default();
+  let codec = if ext.is_empty() { "AUDIO" } else { ext.as_str() };
+  let bit_depth = props.bit_depth();
+  let sample_rate = props.sample_rate();
+  let bitrate = props.audio_bitrate().or_else(|| props.overall_bitrate());
+
+  match (bit_depth, sample_rate) {
+    (Some(bd), Some(sr)) if bd > 0 && sr > 0 => {
+      let khz = if sr % 1000 == 0 {
+        format!("{}", sr / 1000)
+      } else {
+        let val = sr as f64 / 1000.0;
+        let s = format!("{val:.1}");
+        s.trim_end_matches(".0").to_string()
+      };
+      Some(format!("{codec} {bd}/{khz}"))
+    }
+    _ => bitrate.filter(|b| *b > 0).map(|b| format!("{codec} {b}k")),
+  }
+}
+
+/// Read embedded Vorbis/ID3/MP4 tags, ISRC, lyrics, and audio properties from disk via `lofty`.
+pub(crate) fn read_embedded_audio_meta(path: &std::path::Path) -> EmbeddedAudioMeta {
+  use lofty::file::TaggedFileExt;
+  use lofty::prelude::{Accessor, AudioFile};
+  use lofty::tag::ItemKey;
+
+  let Ok(tagged) = lofty::read_from_path(path) else {
+    return EmbeddedAudioMeta::default();
+  };
+
+  let props = tagged.properties();
+  let duration_ms = props.duration().as_millis() as u64;
+  let quality = format_audio_quality(path, props);
+
+  let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
+    return EmbeddedAudioMeta {
+      duration_ms,
+      quality,
+      ..Default::default()
+    };
+  };
+
+  let title = tag
+    .title()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+  let artist_raw = tag
+    .artist()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+  let artists = artist_raw
+    .map(|raw| {
+      for sep in [";", " / ", " & "] {
+        if raw.contains(sep) {
+          return raw
+            .split(sep)
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        }
+      }
+      vec![raw]
+    })
+    .unwrap_or_default();
+  let album = tag
+    .album()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+  let track_number = tag.track().filter(|n| *n > 0);
+  let year = tag
+    .date()
+    .filter(|d| d.year > 0)
+    .map(|d| format!("{:04}", d.year));
+  let isrc = tag
+    .get_string(ItemKey::Isrc)
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+  let lyrics_text = tag
+    .get_string(ItemKey::Lyrics)
+    .map(|s| s.to_string())
+    .or_else(|| {
+      tag.items().find_map(|item| {
+        let key_str = format!("{:?}", item.key()).to_ascii_lowercase();
+        let matches_lyric = matches!(item.key(), ItemKey::Lyrics)
+          || key_str.contains("lyric");
+        if matches_lyric {
+          item.value().text().map(|t| t.to_string())
+        } else {
+          None
+        }
+      })
+    })
+    .filter(|s| !s.trim().is_empty());
+
+  EmbeddedAudioMeta {
+    title,
+    artists,
+    album,
+    track_number,
+    year,
+    isrc,
+    lyrics_text,
+    duration_ms,
+    quality,
+  }
+}
+
+/// Parse embedded `.elrc` / `.lrc` lyrics text (or fall back to plain unsynced lines).
+pub(crate) fn parse_embedded_lyrics(
+  raw: &str,
+  provider: &str,
+) -> Option<crate::lyrics::KaraokeTimeline> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  if let Ok(tl) = crate::lyrics::lrclib_elrc::parse_enhanced_lrc(trimmed, provider) {
+    if !tl.lines.is_empty() {
+      return Some(tl);
+    }
+  }
+  // Plain unsynced fallback
+  let lines: Vec<crate::lyrics::KaraokeLine> = trimmed
+    .lines()
+    .map(str::trim)
+    .filter(|l| !l.is_empty() && !(l.starts_with('[') && l.ends_with(']')))
+    .enumerate()
+    .map(|(i, text)| crate::lyrics::KaraokeLine {
+      text: text.to_string(),
+      start_time_ms: (i as i64) * 3000,
+      end_time_ms: ((i + 1) as i64) * 3000,
+      words: Vec::new(),
+      vocal_role: crate::lyrics::VocalRole::Lead1,
+      romanization: None,
+      translation: None,
+    })
+    .collect();
+  if lines.is_empty() {
+    return None;
+  }
+  let mut timeline = crate::lyrics::KaraokeTimeline {
+    provider: provider.to_string(),
+    sync_type: crate::lyrics::SyncType::Unsynced,
+    lines,
+    raw_elrc: None,
+  };
+  timeline.ensure_romanization();
+  Some(timeline)
+}
+
+/// Fill missing or placeholder `"Unknown Artist"` / `"Unknown Album"` fields on a
+/// [`TrackInfo`] using embedded audio tags read from disk.
+pub(crate) fn enrich_track_from_embedded(track: &mut TrackInfo, meta: &EmbeddedAudioMeta) {
+  let artist_unknown = track.artists.is_empty()
+    || track
+      .artists
+      .iter()
+      .all(|a| a.trim().is_empty() || a.eq_ignore_ascii_case("Unknown Artist"));
+  let album_unknown =
+    track.album.trim().is_empty() || track.album.eq_ignore_ascii_case("Unknown Album");
+
+  if let Some(ref title) = meta.title {
+    if track.name.trim().is_empty() || artist_unknown || track.name.contains(" - ") {
+      track.name = title.clone();
+    }
+  }
+  if artist_unknown && !meta.artists.is_empty() {
+    track.artists = meta.artists.clone();
+    track.artist_refs = meta
+      .artists
+      .iter()
+      .map(|name| ArtistRef {
+        id: None,
+        name: name.clone(),
+      })
+      .collect();
+  }
+  if album_unknown {
+    if let Some(ref album) = meta.album {
+      track.album = album.clone();
+    }
+  }
+  if track.duration_ms == 0 && meta.duration_ms > 0 {
+    track.duration_ms = meta.duration_ms;
+  }
+  if track.track_number == 0 {
+    if let Some(num) = meta.track_number {
+      track.track_number = num;
+    }
+  }
+  if track.release_date.is_none() {
+    if let Some(ref yr) = meta.year {
+      track.release_date = Some(yr.clone());
+    }
+  }
+}
+
+/// Format optional Subsonic song quality info into a compact badge string.
+pub(crate) fn song_quality_badge(s: &types::SubsonicSong) -> Option<String> {
+  let ext = s
+    .suffix
+    .as_deref()
+    .map(|e| e.to_ascii_uppercase())
+    .unwrap_or_default();
+  let codec = if ext.is_empty() { "AUDIO" } else { ext.as_str() };
+  match (s.bit_depth, s.sampling_rate) {
+    (Some(bd), Some(sr)) if bd > 0 && sr > 0 => {
+      let khz = if sr % 1000 == 0 {
+        format!("{}", sr / 1000)
+      } else {
+        format!("{:.1}", sr as f64 / 1000.0)
+          .trim_end_matches(".0")
+          .to_string()
+      };
+      Some(format!("{codec} {bd}/{khz}"))
+    }
+    _ => s.bit_rate.filter(|b| *b > 0).map(|b| format!("{codec} {b}k")),
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1430,5 +1751,86 @@ mod tests {
       .unwrap_err();
     server.await.unwrap();
     assert!(err.to_string().contains("Song not found"), "{err:#}");
+  }
+
+  #[test]
+  fn structured_lyrics_prefers_synced_and_computes_line_ends() {
+    let payload = r#"{
+      "subsonic-response": {
+        "status": "ok",
+        "version": "1.16.1",
+        "lyricsList": {
+          "structuredLyrics": [
+            {"synced": false, "offset": 0, "line": [{"value": "plain line"}]},
+            {"synced": true, "offset": 100, "line": [
+              {"start": 1000, "value": "first line"},
+              {"start": 4500, "value": "second line"}
+            ]}
+          ]
+        }
+      }
+    }"#;
+    let envelope: SubsonicEnvelope = serde_json::from_str(payload).unwrap();
+    let tl = structured_lyrics_to_timeline(envelope.response.lyrics_list.as_ref(), "mornye_subsonic")
+      .expect("should parse synced lyrics");
+    assert_eq!(tl.sync_type, crate::lyrics::SyncType::Line);
+    assert_eq!(tl.lines.len(), 2);
+    assert_eq!(tl.lines[0].start_time_ms, 1100);
+    assert_eq!(tl.lines[0].end_time_ms, 4600);
+    assert_eq!(tl.lines[1].text, "second line");
+  }
+
+  #[test]
+  fn parse_embedded_lyrics_handles_elrc_and_plain_text() {
+    let elrc = "[00:13.68]<00:13.68>all <00:14.00>the <00:14.22>pretty\n[00:20.16]<00:20.16>girls";
+    let tl = parse_embedded_lyrics(elrc, "mornye_flac").expect("should parse elrc");
+    assert_eq!(tl.sync_type, crate::lyrics::SyncType::Syllable);
+    assert_eq!(tl.lines.len(), 2);
+    assert_eq!(tl.lines[0].words.len(), 3);
+    assert_eq!(tl.lines[0].start_time_ms, 13_680);
+
+    let plain = "First line\nSecond line";
+    let tl2 = parse_embedded_lyrics(plain, "mornye_flac").expect("should parse plain");
+    assert_eq!(tl2.sync_type, crate::lyrics::SyncType::Unsynced);
+    assert_eq!(tl2.lines.len(), 2);
+  }
+
+  #[test]
+  fn enrich_track_replaces_unknown_placeholders_with_embedded_tags() {
+    let mut track = TrackInfo {
+      generated_name: None,
+      uri: Some("subsonic:track:so-1".to_string()),
+      name: "the cure - Olivia Rodrigo".to_string(),
+      artists: vec!["Unknown Artist".to_string()],
+      album: "Unknown Album".to_string(),
+      duration_ms: 0,
+      id: Some("so-1".to_string()),
+      album_id: None,
+      artist_refs: vec![],
+      is_playable: true,
+      is_local: false,
+      track_number: 0,
+      explicit: false,
+      image_url: None,
+      release_date: None,
+    };
+    let meta = EmbeddedAudioMeta {
+      title: Some("the cure".to_string()),
+      artists: vec!["Olivia Rodrigo".to_string()],
+      album: Some("you seem pretty sad for a girl so in love".to_string()),
+      track_number: Some(8),
+      year: Some("2026".to_string()),
+      isrc: Some("USUG12601729".to_string()),
+      lyrics_text: None,
+      duration_ms: 297_000,
+      quality: Some("FLAC 16/44.1".to_string()),
+    };
+    enrich_track_from_embedded(&mut track, &meta);
+    assert_eq!(track.name, "the cure");
+    assert_eq!(track.artists, vec!["Olivia Rodrigo"]);
+    assert_eq!(track.album, "you seem pretty sad for a girl so in love");
+    assert_eq!(track.duration_ms, 297_000);
+    assert_eq!(track.track_number, 8);
+    assert_eq!(track.release_date.as_deref(), Some("2026"));
   }
 }

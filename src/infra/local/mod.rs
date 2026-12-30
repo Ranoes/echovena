@@ -71,6 +71,10 @@ pub struct LocalPlaybackState {
   /// A seek and pause to apply when the next track is staged (device
   /// recovery, the native queue's resume).
   pub resume_at: Option<crate::infra::queue::ResumePoint>,
+  /// Formatted audio quality string (e.g. `"FLAC 16/44.1"`).
+  pub quality: Option<String>,
+  /// Embedded ISRC code for lyrics matching.
+  pub isrc: Option<String>,
 }
 
 impl LocalPlaybackState {

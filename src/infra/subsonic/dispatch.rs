@@ -263,15 +263,134 @@ pub(crate) async fn build_sync_source(app: &Arc<Mutex<App>>) -> Result<SubsonicS
   Ok(SubsonicSource::new(active_url, resolved_username, password))
 }
 
+/// Throttle server rescans so we do not hammer `startScan.view`.
+fn should_trigger_rescan() -> bool {
+  static LAST_SCAN: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+    std::sync::OnceLock::new();
+  let lock = LAST_SCAN.get_or_init(|| std::sync::Mutex::new(None));
+  let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+  let now = std::time::Instant::now();
+  if guard
+    .as_ref()
+    .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(30))
+  {
+    return false;
+  }
+  *guard = Some(now);
+  true
+}
+
+fn has_unknown_metadata(tracks: &[crate::core::plugin_api::TrackInfo]) -> bool {
+  tracks.iter().any(|t| {
+    t.artists.is_empty()
+      || t
+        .artists
+        .iter()
+        .all(|a| a.trim().is_empty() || a.eq_ignore_ascii_case("Unknown Artist"))
+      || t.album.eq_ignore_ascii_case("Unknown Album")
+  })
+}
+
+/// Cache a parsed karaoke timeline in SQLite under both track URI and artist:title key.
+fn cache_embedded_lyrics(
+  track_uri: Option<&str>,
+  title: &str,
+  artist: &str,
+  isrc: Option<&str>,
+  tl: &crate::lyrics::KaraokeTimeline,
+) {
+  let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() else {
+    return;
+  };
+  let Ok(json) = serde_json::to_string(tl) else {
+    return;
+  };
+  let sync_type = match tl.sync_type {
+    crate::lyrics::SyncType::Syllable => "SYLLABLE",
+    crate::lyrics::SyncType::Line => "LINE",
+    crate::lyrics::SyncType::Unsynced => "UNSYNCED",
+  };
+  let (clean_artist, clean_title) =
+    crate::sources::lossless_relay::youtube_importer::clean_youtube_title(title, Some(artist));
+  let mut keys = vec![format!("{}:{}", clean_artist.to_lowercase(), clean_title.to_lowercase())];
+  if let Some(uri) = track_uri {
+    if !uri.is_empty() {
+      keys.push(uri.to_string());
+    }
+  }
+  for key in keys {
+    let entry = crate::sources::lossless_relay::db::LyricsEntry {
+      source_track_id: key,
+      isrc: isrc.map(str::to_string),
+      provider: tl.provider.clone(),
+      sync_type: sync_type.to_string(),
+      timeline_json: json.clone(),
+      raw_elrc: tl.raw_elrc.clone(),
+      user_offset_ms: 0,
+      fetched_at: chrono::Utc::now().timestamp(),
+    };
+    let _ = db.upsert_lyrics(&entry);
+  }
+}
+
+/// Spawn background lyrics resolution for a Subsonic track when embedded tags lacked lyrics.
+fn spawn_subsonic_lyrics_fetch(
+  app: Arc<Mutex<App>>,
+  source: Arc<SubsonicSource>,
+  track_id: String,
+) {
+  tokio::spawn(async move {
+    if let Ok(Some(tl)) = source.get_structured_lyrics(&track_id).await {
+      let (uri, title, artist, isrc) = {
+        let mut guard = app.lock().await;
+        let still_current = guard
+          .subsonic_playback
+          .as_ref()
+          .and_then(|s| s.current())
+          .and_then(|t| t.uri.as_deref())
+          .is_some_and(|u| u.ends_with(&track_id));
+        if !still_current {
+          return;
+        }
+        let info = guard.subsonic_playback.as_ref().and_then(|s| {
+          let t = s.current()?;
+          Some((t.uri.clone(), t.name.clone(), t.artists.join(", "), s.isrc.clone()))
+        });
+        guard.set_karaoke_timeline(Some(tl.clone()));
+        info.unwrap_or((None, String::new(), String::new(), None))
+      };
+      if !title.is_empty() {
+        cache_embedded_lyrics(uri.as_deref(), &title, &artist, isrc.as_deref(), &tl);
+      }
+      return;
+    }
+    crate::infra::youtube::dispatch::refetch_active_karaoke_lyrics(app, false).await;
+  });
+}
+
 /// Fetch the user's server playlists into `app.subsonic_playlists()`.
 async fn load_subsonic_playlists(app: &Arc<Mutex<App>>) {
   let Some(source) = build_source(app).await else {
     return;
   };
+  if should_trigger_rescan() {
+    let _ = source.start_scan().await;
+  }
   match source.playlists().await {
     Ok(playlists) => {
-      let mut app = app.lock().await;
-      *app.subsonic_playlists_mut() = playlists;
+      let should_populate_library = {
+        let mut guard = app.lock().await;
+        *guard.subsonic_playlists_mut() = playlists;
+        guard.active_source == Source::Subsonic
+          && guard
+            .search_results()
+            .tracks
+            .as_ref()
+            .is_none_or(|t| t.items.is_empty())
+      };
+      if should_populate_library {
+        run_subsonic_search(app, "").await;
+      }
     }
     Err(e) => {
       set_error(
@@ -323,10 +442,20 @@ async fn run_subsonic_search(app: &Arc<Mutex<App>>, query: &str) {
     return;
   };
   match source.search(query).await {
-    Ok(results) => app
-      .lock()
-      .await
-      .show_source_search_tracks(query, results.tracks),
+    Ok(mut results) => {
+      if has_unknown_metadata(&results.tracks) && should_trigger_rescan() {
+        if source.start_scan().await.is_ok() {
+          tokio::time::sleep(Duration::from_millis(600)).await;
+          if let Ok(rescanned) = source.search(query).await {
+            results = rescanned;
+          }
+        }
+      }
+      app
+        .lock()
+        .await
+        .show_source_search_tracks(query, results.tracks);
+    }
     Err(e) => {
       set_error(
         app,
@@ -583,25 +712,50 @@ async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx:
   };
   let path = tmp.path().to_path_buf();
   let decode_player = Arc::clone(&player);
-  let result = tokio::task::spawn_blocking(move || decode_player.play_file(&path)).await;
+  let result = tokio::task::spawn_blocking(move || {
+    let meta = crate::infra::subsonic::read_embedded_audio_meta(&path);
+    decode_player.play_file(&path).map(|()| meta)
+  })
+  .await;
 
   match result {
-    Ok(Ok(())) => {
+    Ok(Ok(meta)) => {
       let volume = app.lock().await.runtime_state.volume_percent;
       player.set_volume(volume);
 
-      let display = tracks[index].name.clone();
+      let mut tracks = tracks;
+      if let Some(track) = tracks.get_mut(index) {
+        crate::infra::subsonic::enrich_track_from_embedded(track, &meta);
+      }
+      let quality = meta.quality.clone().or_else(|| Some("FLAC".to_string()));
+      let isrc = meta.isrc.clone();
+      let embedded_tl = meta
+        .lyrics_text
+        .as_deref()
+        .and_then(|raw| crate::infra::subsonic::parse_embedded_lyrics(raw, "mornye_flac"));
+
+      let (track_uri, display, artist_joined) = tracks
+        .get(index)
+        .map(|t| (t.uri.clone(), t.name.clone(), t.artists.join(", ")))
+        .unwrap_or_default();
+
+      if let Some(ref tl) = embedded_tl {
+        cache_embedded_lyrics(track_uri.as_deref(), &display, &artist_joined, isrc.as_deref(), tl);
+      }
+
       let mut guard = app.lock().await;
       // Publish the session exactly once, now that the source is decoding.
       let mut state = SubsonicPlaybackState {
         player,
-        source,
+        source: Arc::clone(&source),
         tracks,
         index,
         advancing: false,
         tempfile: tmp,
         shuffle_backup: None,
         resume_at: None,
+        quality,
+        isrc,
       };
       // Honor the player-global decoded shuffle for the freshly-built queue.
       if guard.decoded_shuffle {
@@ -609,7 +763,14 @@ async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx:
       }
       spawn_resolve(app, &state);
       guard.subsonic_playback = Some(state);
+      let has_embedded_lyrics = embedded_tl.is_some();
+      guard.set_karaoke_timeline(embedded_tl);
       guard.set_status_message(format!("\u{266a} {display}"), 4);
+      drop(guard);
+
+      if !has_embedded_lyrics {
+        spawn_subsonic_lyrics_fetch(Arc::clone(app), source, track_id);
+      }
     }
     Ok(Err(e)) => {
       set_error(
@@ -800,12 +961,13 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
   };
   let decode_player = Arc::clone(&player);
   let result = tokio::task::spawn_blocking(move || {
-    crate::infra::queue::restage(&decode_player, &path, resume)
+    let meta = crate::infra::subsonic::read_embedded_audio_meta(&path);
+    crate::infra::queue::restage(&decode_player, &path, resume).map(|()| meta)
   })
   .await;
 
   match result {
-    Ok(Ok(())) => commit_index(app, target, tmp).await,
+    Ok(Ok(meta)) => commit_index(app, target, tmp, meta, source, track_id).await,
     Ok(Err(e)) => {
       teardown_subsonic(app).await;
       set_error(
@@ -837,19 +999,48 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
 /// the new track's tempfile (dropping the previous one). Ordering is safe: the
 /// blocking `play_file` already cleared the old source from the sink, so rodio
 /// no longer holds the old file by the time it is dropped here.
-async fn commit_index(app: &Arc<Mutex<App>>, target: usize, tmp: NamedTempFile) {
+async fn commit_index(
+  app: &Arc<Mutex<App>>,
+  target: usize,
+  tmp: NamedTempFile,
+  meta: crate::infra::subsonic::EmbeddedAudioMeta,
+  source: Arc<SubsonicSource>,
+  track_id: String,
+) {
+  let embedded_tl = meta
+    .lyrics_text
+    .as_deref()
+    .and_then(|raw| crate::infra::subsonic::parse_embedded_lyrics(raw, "mornye_flac"));
+  let has_embedded_lyrics = embedded_tl.is_some();
+
   let mut guard = app.lock().await;
-  let display = if let Some(s) = guard.subsonic_playback.as_mut() {
+  let info = if let Some(s) = guard.subsonic_playback.as_mut() {
     s.index = target;
     s.advancing = false;
     s.tempfile = tmp;
+    s.quality = meta.quality.clone().or_else(|| Some("FLAC".to_string()));
+    s.isrc = meta.isrc.clone();
+    if let Some(track) = s.tracks.get_mut(target) {
+      crate::infra::subsonic::enrich_track_from_embedded(track, &meta);
+    }
     spawn_resolve(app, s);
-    s.tracks.get(target).map(|t| t.name.clone())
+    s.tracks
+      .get(target)
+      .map(|t| (t.uri.clone(), t.name.clone(), t.artists.join(", "), s.isrc.clone()))
   } else {
     None
   };
-  if let Some(display) = display {
+  if let Some((uri, display, artist, isrc)) = info {
+    if let Some(ref tl) = embedded_tl {
+      cache_embedded_lyrics(uri.as_deref(), &display, &artist, isrc.as_deref(), tl);
+    }
+    guard.set_karaoke_timeline(embedded_tl);
     guard.set_status_message(format!("\u{266a} {display}"), 4);
+  }
+  drop(guard);
+
+  if !has_embedded_lyrics {
+    spawn_subsonic_lyrics_fetch(Arc::clone(app), source, track_id);
   }
 }
 

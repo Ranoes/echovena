@@ -62,7 +62,8 @@ pub fn upgrade_cover_art_url_to_hd(url: &str) -> String {
     url.to_string()
 }
 
-/// Tags an audio file with Vorbis comments and embedded cover art using lofty
+/// Tags an audio file with Vorbis comments and embedded cover art using lofty,
+/// preserving existing non-empty tags, ISRC, lyrics, and embedded cover art.
 pub fn tag_flac_file(
     file_path: &Path,
     title: &str,
@@ -82,24 +83,43 @@ pub fn tag_flac_file(
         .map(|t| t.clone())
         .unwrap_or_else(|| Tag::new(TagType::VorbisComments));
 
-    tag.insert_text(ItemKey::TrackTitle, title.to_string());
-    tag.insert_text(ItemKey::TrackArtist, artist.to_string());
-    if let Some(alb) = album {
-        tag.insert_text(ItemKey::AlbumTitle, alb.to_string());
+    let has_title = tag.title().is_some_and(|s| !s.trim().is_empty());
+    if !has_title && !title.trim().is_empty() {
+        tag.insert_text(ItemKey::TrackTitle, title.to_string());
     }
-    if let Some(num) = track_number {
-        tag.insert_text(ItemKey::TrackNumber, num.to_string());
+    let has_artist = tag
+        .artist()
+        .is_some_and(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("Unknown Artist"));
+    if !has_artist && !artist.trim().is_empty() && !artist.eq_ignore_ascii_case("Unknown Artist") {
+        tag.insert_text(ItemKey::TrackArtist, artist.to_string());
     }
-    if let Some(code) = isrc {
-        tag.insert_text(ItemKey::Isrc, code.to_string());
+    let has_album = tag
+        .album()
+        .is_some_and(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("Unknown Album"));
+    if !has_album {
+        if let Some(alb) = album.filter(|s| !s.trim().is_empty()) {
+            tag.insert_text(ItemKey::AlbumTitle, alb.to_string());
+        }
+    }
+    if tag.track().unwrap_or(0) == 0 {
+        if let Some(num) = track_number {
+            tag.insert_text(ItemKey::TrackNumber, num.to_string());
+        }
+    }
+    if tag.get_string(ItemKey::Isrc).is_none_or(|s| s.trim().is_empty()) {
+        if let Some(code) = isrc.filter(|s| !s.trim().is_empty()) {
+            tag.insert_text(ItemKey::Isrc, code.to_string());
+        }
     }
 
-    if let Some(pic_data) = cover_jpeg {
-        let pic = Picture::unchecked(pic_data.to_vec())
-            .pic_type(PictureType::CoverFront)
-            .mime_type(MimeType::Jpeg)
-            .build();
-        tag.push_picture(pic);
+    if tag.pictures().is_empty() {
+        if let Some(pic_data) = cover_jpeg {
+            let pic = Picture::unchecked(pic_data.to_vec())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Jpeg)
+                .build();
+            tag.push_picture(pic);
+        }
     }
 
     tag.save_to_path(file_path, WriteOptions::default())
@@ -352,10 +372,11 @@ fn track_to_mornye_url(source_track_id: &str) -> Option<String> {
 }
 
 /// Attempts to fulfill a track download through Mornye:
-/// 1. Prefers the enabled `opensubsonic` provider directly (with LAN -> Tailscale failover),
-///    which with `MORNYE_SUBSONIC_ON_DEMAND=1` triggers the lossless download on the server
-///    and returns a signed `stream.view` FLAC URL in one shot (no dead localhost relays).
-/// 2. Falls back to `mornye-rest-api` (`POST /api/v1/downloads` + polling) and `LosslessWaterfall`.
+/// 1. If `source_track_id` is already `subsonic:track:<id>`, builds its `stream.view` URL directly.
+/// 2. Searches the enabled `opensubsonic` provider (ISRC first, then artist + title).
+/// 3. If not yet on the Mornye server, submits to `POST /api/v1/downloads`, polls completion,
+///    triggers `startScan.view`, and fetches the newly indexed `stream.view` FLAC URL.
+/// 4. Falls back to `LosslessWaterfall`.
 async fn try_mornye_download_stream(
     registry: &crate::config::providers::ProviderRegistry,
     track: &PlaylistTrack,
@@ -363,47 +384,89 @@ async fn try_mornye_download_stream(
     use crate::sources::lossless_relay::mornye_client::MornyeClient;
     use std::time::Duration;
 
-    // 1. Direct OpenSubsonic path (fast, zero localhost relay hops)
     #[cfg(feature = "subsonic")]
-    if let Some(sub) = registry
-        .audio_providers
-        .iter()
-        .find(|p| p.enabled && p.provider_type == "opensubsonic")
-    {
-        use crate::core::source::Searcher;
-        use crate::infra::subsonic::{track_id_from_uri, SubsonicSource};
+    let subsonic_ctx = {
+        use crate::infra::subsonic::SubsonicSource;
         use crate::sources::lossless_relay::mornye_client::resolve_subsonic_base_url;
 
-        let pass_env = sub
-            .password_env
-            .as_deref()
-            .unwrap_or("ECHOVENA_SUBSONIC_PASSWORD");
-        let password = std::env::var(pass_env).unwrap_or_default();
-        let candidates = sub.candidate_urls();
-        if !password.is_empty() && !candidates.is_empty() {
-            if let Ok(active_url) = resolve_subsonic_base_url(&candidates).await {
-                let username = sub.username.clone().unwrap_or_else(|| "mornye".to_string());
-                let source = SubsonicSource::new(active_url, username, password);
-                let query = format!("{} {}", track.artist, track.clean_title);
-                if let Ok(results) = source.search(&query).await {
-                    if let Some(first) = results.tracks.first() {
-                        if let Some(uri) = first.uri.as_deref() {
-                            if let Ok(raw_id) = track_id_from_uri(uri) {
-                                let stream_url = source.stream_url(raw_id);
-                                return Ok(crate::sources::lossless_relay::qobuz_client::LosslessStreamInfo {
-                                    provider_id: sub.id.clone(),
-                                    stream_url,
-                                    format: "FLAC_CD".to_string(),
-                                    bit_depth: Some(16),
-                                    sample_rate: Some(44.1),
-                                    bitrate_kbps: None,
-                                    duration_secs: Some(if first.duration_ms > 0 {
-                                        first.duration_ms as f64 / 1000.0
-                                    } else {
-                                        track.duration_ms as f64 / 1000.0
-                                    }),
-                                });
-                            }
+        let mut found: Option<(String, SubsonicSource)> = None;
+        if let Some(sub) = registry
+            .audio_providers
+            .iter()
+            .find(|p| p.enabled && p.provider_type == "opensubsonic")
+        {
+            let pass_env = sub
+                .password_env
+                .as_deref()
+                .unwrap_or("ECHOVENA_SUBSONIC_PASSWORD");
+            let password = std::env::var(pass_env).unwrap_or_default();
+            let candidates = sub.candidate_urls();
+            if !password.is_empty() && !candidates.is_empty() {
+                if let Ok(active_url) = resolve_subsonic_base_url(&candidates).await {
+                    let username = sub.username.clone().unwrap_or_else(|| "mornye".to_string());
+                    found = Some((sub.id.clone(), SubsonicSource::new(active_url, username, password)));
+                }
+            }
+        }
+        found
+    };
+
+    // 1. Direct subsonic:track:<id> URI -> zero extra search needed
+    #[cfg(feature = "subsonic")]
+    if let Some((ref provider_id, ref source)) = subsonic_ctx {
+        use crate::infra::subsonic::track_id_from_uri;
+        if let Ok(raw_id) = track_id_from_uri(&track.source_track_id) {
+            return Ok(crate::sources::lossless_relay::qobuz_client::LosslessStreamInfo {
+                provider_id: provider_id.clone(),
+                stream_url: source.stream_url(raw_id),
+                format: "FLAC_CD".to_string(),
+                bit_depth: Some(16),
+                sample_rate: Some(44.1),
+                bitrate_kbps: None,
+                duration_secs: (track.duration_ms > 0).then_some(track.duration_ms as f64 / 1000.0),
+            });
+        }
+    }
+
+    // 2. Search existing Mornye Subsonic library (ISRC or artist + title)
+    #[cfg(feature = "subsonic")]
+    if let Some((ref provider_id, ref source)) = subsonic_ctx {
+        use crate::core::source::Searcher;
+        use crate::infra::subsonic::track_id_from_uri;
+
+        let mut queries = Vec::new();
+        if let Some(ref isrc) = track.isrc {
+            if !isrc.trim().is_empty() {
+                queries.push(isrc.trim().to_string());
+            }
+        }
+        queries.push(format!("{} {}", track.artist, track.clean_title));
+        queries.push(track.clean_title.clone());
+
+        let wanted_title = track.clean_title.to_lowercase();
+        for q in queries {
+            if let Ok(results) = source.search(&q).await {
+                let best = results
+                    .tracks
+                    .iter()
+                    .find(|t| t.name.to_lowercase().contains(&wanted_title))
+                    .or_else(|| results.tracks.first());
+                if let Some(first) = best {
+                    if let Some(uri) = first.uri.as_deref() {
+                        if let Ok(raw_id) = track_id_from_uri(uri) {
+                            return Ok(crate::sources::lossless_relay::qobuz_client::LosslessStreamInfo {
+                                provider_id: provider_id.clone(),
+                                stream_url: source.stream_url(raw_id),
+                                format: "FLAC_CD".to_string(),
+                                bit_depth: Some(16),
+                                sample_rate: Some(44.1),
+                                bitrate_kbps: None,
+                                duration_secs: Some(if first.duration_ms > 0 {
+                                    first.duration_ms as f64 / 1000.0
+                                } else {
+                                    track.duration_ms as f64 / 1000.0
+                                }),
+                            });
                         }
                     }
                 }
@@ -411,7 +474,7 @@ async fn try_mornye_download_stream(
         }
     }
 
-    // 2. Fallback: submit to Mornye /api/v1/downloads and resolve through the waterfall
+    // 3. Submit download job onto Mornye server (/api/v1/downloads), wait, rescan, and stream back
     let provider = registry
         .audio_providers
         .iter()
@@ -432,6 +495,35 @@ async fn try_mornye_download_stream(
                 let _ = client
                     .wait_for_download(&job.id, Duration::from_secs(2), Duration::from_secs(120))
                     .await;
+                #[cfg(feature = "subsonic")]
+                if let Some((ref provider_id, ref source)) = subsonic_ctx {
+                    use crate::core::source::Searcher;
+                    use crate::infra::subsonic::track_id_from_uri;
+                    let _ = source.start_scan().await;
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    let q = format!("{} {}", track.artist, track.clean_title);
+                    if let Ok(results) = source.search(&q).await {
+                        if let Some(first) = results.tracks.first() {
+                            if let Some(uri) = first.uri.as_deref() {
+                                if let Ok(raw_id) = track_id_from_uri(uri) {
+                                    return Ok(crate::sources::lossless_relay::qobuz_client::LosslessStreamInfo {
+                                        provider_id: provider_id.clone(),
+                                        stream_url: source.stream_url(raw_id),
+                                        format: "FLAC_CD".to_string(),
+                                        bit_depth: Some(16),
+                                        sample_rate: Some(44.1),
+                                        bitrate_kbps: None,
+                                        duration_secs: Some(if first.duration_ms > 0 {
+                                            first.duration_ms as f64 / 1000.0
+                                        } else {
+                                            track.duration_ms as f64 / 1000.0
+                                        }),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -581,9 +673,61 @@ pub async fn resolve_and_archive_track_with_source(
         }
     };
 
+    // Enrich track metadata, ISRC, and lyrics from embedded FLAC tags when present
+    // so archived files land under Artist/Album/NN - Title.flac with .elrc & SQLite sync.
+    let mut enriched_track = track.clone();
+    let mut embedded_timeline: Option<KaraokeTimeline> = None;
+    #[cfg(feature = "subsonic")]
+    if ext.eq_ignore_ascii_case("flac") {
+        let staging_root = crate::core::paths::audio_cache_dir()
+            .unwrap_or_else(std::env::temp_dir);
+        let _ = fs::create_dir_all(&staging_root);
+        let probe_path = staging_root.join(format!("echovena_probe_{}_{}.flac", std::process::id(), track.position));
+        if fs::write(&probe_path, &audio_bytes).is_ok() {
+            let meta = crate::infra::subsonic::read_embedded_audio_meta(&probe_path);
+            let _ = fs::remove_file(&probe_path);
+            let artist_unknown = enriched_track.artist.trim().is_empty()
+                || enriched_track.artist.eq_ignore_ascii_case("Unknown Artist");
+            if let Some(title) = meta.title {
+                if enriched_track.clean_title.trim().is_empty()
+                    || artist_unknown
+                    || enriched_track.clean_title.contains(" - ")
+                {
+                    enriched_track.clean_title = title.clone();
+                    enriched_track.raw_title = title;
+                }
+            }
+            if artist_unknown && !meta.artists.is_empty() {
+                enriched_track.artist = meta.artists.join(", ");
+            }
+            let album_unknown = enriched_track
+                .album
+                .as_deref()
+                .is_none_or(|a| a.trim().is_empty() || a.eq_ignore_ascii_case("Unknown Album"));
+            if album_unknown && meta.album.is_some() {
+                enriched_track.album = meta.album;
+            }
+            if enriched_track.isrc.is_none() && meta.isrc.is_some() {
+                enriched_track.isrc = meta.isrc;
+            }
+            if enriched_track.duration_ms <= 0 && meta.duration_ms > 0 {
+                enriched_track.duration_ms = meta.duration_ms as i64;
+            }
+            if let Some(num) = meta.track_number {
+                if enriched_track.position == 0 && num > 0 {
+                    enriched_track.position = (num - 1) as i64;
+                }
+            }
+            embedded_timeline = meta
+                .lyrics_text
+                .as_deref()
+                .and_then(|raw| crate::infra::subsonic::parse_embedded_lyrics(raw, "mornye_flac"));
+        }
+    }
+
     // Cover art fetch (automatically upgraded to 1200x1200+ HD)
     let mut cover_bytes = None;
-    if let Some(ref url) = track.cover_art_url {
+    if let Some(ref url) = enriched_track.cover_art_url {
         let hd_url = upgrade_cover_art_url_to_hd(url);
         if let Ok(resp) = reqwest::get(&hd_url).await {
             if let Ok(b) = resp.bytes().await {
@@ -596,16 +740,39 @@ pub async fn resolve_and_archive_track_with_source(
         }
     }
 
-    // Lyrics timeline
-    let timeline = if let Ok(Some(lyrics)) = db.get_lyrics(&track.source_track_id) {
-        serde_json::from_str::<KaraokeTimeline>(&lyrics.timeline_json).ok()
-    } else {
-        None
-    };
+    // Lyrics timeline: prefer embedded Mornye FLAC lyrics, else SQLite cache
+    let timeline = embedded_timeline.or_else(|| {
+        if let Ok(Some(lyrics)) = db.get_lyrics(&enriched_track.source_track_id) {
+            serde_json::from_str::<KaraokeTimeline>(&lyrics.timeline_json).ok()
+        } else {
+            None
+        }
+    });
+
+    if let Some(ref tl) = timeline {
+        if let Ok(json) = serde_json::to_string(tl) {
+            let sync_type = match tl.sync_type {
+                crate::lyrics::SyncType::Syllable => "SYLLABLE",
+                crate::lyrics::SyncType::Line => "LINE",
+                crate::lyrics::SyncType::Unsynced => "UNSYNCED",
+            };
+            let entry = crate::sources::lossless_relay::db::LyricsEntry {
+                source_track_id: enriched_track.source_track_id.clone(),
+                isrc: enriched_track.isrc.clone(),
+                provider: tl.provider.clone(),
+                sync_type: sync_type.to_string(),
+                timeline_json: json,
+                raw_elrc: tl.raw_elrc.clone(),
+                user_offset_ms: 0,
+                fetched_at: chrono::Utc::now().timestamp(),
+            };
+            let _ = db.upsert_lyrics(&entry);
+        }
+    }
 
     archive_single_track_with_ext_to(
         db,
-        track,
+        &enriched_track,
         &audio_bytes,
         &ext,
         timeline.as_ref(),

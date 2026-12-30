@@ -324,20 +324,22 @@ async fn start_local_queue(app: &Arc<Mutex<App>>, queue: Vec<String>, start_idx:
   let decode_player = Arc::clone(&player);
   let result = tokio::task::spawn_blocking(move || {
     let info = track_info_from_path(&decode_path);
-    decode_player.play_file(&decode_path).map(|()| info)
+    let extra = read_local_extra_meta(&decode_path);
+    decode_player.play_file(&decode_path).map(|()| (info, extra))
   })
   .await;
 
   match result {
-    Ok(Ok(info)) => {
+    Ok(Ok((info, (quality, isrc, local_tl)))) => {
       let volume = app.lock().await.runtime_state.volume_percent;
       player.set_volume(volume);
 
+      let has_local_lyrics = local_tl.is_some();
       // Publish the session exactly once, now that the source is decoding.
       // Publish-once covers the empty-sink race here: `local_playback` is `None`
       // throughout the decode above, so `advancing` starts `false`.
-      let mut app = app.lock().await;
-      let display_name = info.display_name(app.strings()).to_owned();
+      let mut guard = app.lock().await;
+      let display_name = info.display_name(guard.strings()).to_owned();
       let mut state = LocalPlaybackState {
         player,
         queue,
@@ -351,15 +353,29 @@ async fn start_local_queue(app: &Arc<Mutex<App>>, queue: Vec<String>, start_idx:
         shuffle_backup: None,
         failed_since_played: std::collections::HashSet::new(),
         resume_at: None,
+        quality,
+        isrc,
       };
       // Honor the player-global decoded shuffle for the freshly-built queue so it
       // persists across contexts like Spotify (the just-decoded start track stays
       // playing, moved to the front).
-      if app.decoded_shuffle {
+      if guard.decoded_shuffle {
         state.set_shuffle(true);
       }
-      app.local_playback = Some(state);
-      app.set_status_message(format!("\u{266a} {display_name}"), 4);
+      guard.local_playback = Some(state);
+      guard.set_karaoke_timeline(local_tl);
+      guard.set_status_message(format!("\u{266a} {display_name}"), 4);
+      drop(guard);
+
+      if !has_local_lyrics {
+        #[cfg(feature = "youtube")]
+        {
+          let app_clone = Arc::clone(app);
+          tokio::spawn(async move {
+            crate::infra::youtube::dispatch::refetch_active_karaoke_lyrics(app_clone, false).await;
+          });
+        }
+      }
     }
     Ok(Err(e)) => {
       set_error(
@@ -460,16 +476,30 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
   let decode_player = Arc::clone(&player);
   let result = tokio::task::spawn_blocking(move || {
     let info = track_info_from_path(&decode_path);
-    restage(&decode_player, &decode_path, resume).map(|()| info)
+    let extra = read_local_extra_meta(&decode_path);
+    restage(&decode_player, &decode_path, resume).map(|()| (info, extra))
   })
   .await;
 
   match result {
-    Ok(Ok(info)) => {
+    Ok(Ok((info, (quality, isrc, local_tl)))) => {
+      let has_local_lyrics = local_tl.is_some();
       let mut guard = app.lock().await;
       let display_name = info.display_name(guard.strings()).to_owned();
-      commit_index(&mut guard, target, info);
+      commit_index(&mut guard, target, info, quality, isrc);
+      guard.set_karaoke_timeline(local_tl);
       guard.set_status_message(format!("\u{266a} {display_name}"), 4);
+      drop(guard);
+
+      if !has_local_lyrics {
+        #[cfg(feature = "youtube")]
+        {
+          let app_clone = Arc::clone(app);
+          tokio::spawn(async move {
+            crate::infra::youtube::dispatch::refetch_active_karaoke_lyrics(app_clone, false).await;
+          });
+        }
+      }
     }
     Ok(Err(e)) => {
       // `stage_file` clears the sink before any fallible step, so on a normal
@@ -514,7 +544,49 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
 /// the previous metadata in place (the empty sink + moved index lets the tick
 /// carry on past the bad track).
 ///
-fn commit_index(guard: &mut App, target: usize, info: crate::core::plugin_api::TrackInfo) {
+fn read_local_extra_meta(
+  path: &std::path::Path,
+) -> (Option<String>, Option<String>, Option<crate::lyrics::KaraokeTimeline>) {
+  #[cfg(feature = "subsonic")]
+  {
+    let meta = crate::infra::subsonic::read_embedded_audio_meta(path);
+    let sidecar_raw = path
+      .with_extension("elrc")
+      .is_file()
+      .then(|| std::fs::read_to_string(path.with_extension("elrc")).ok())
+      .flatten()
+      .or_else(|| {
+        path
+          .with_extension("lrc")
+          .is_file()
+          .then(|| std::fs::read_to_string(path.with_extension("lrc")).ok())
+          .flatten()
+      });
+    let lyrics = sidecar_raw
+      .as_deref()
+      .and_then(|raw| crate::infra::subsonic::parse_embedded_lyrics(raw, "local_sidecar"))
+      .or_else(|| {
+        meta
+          .lyrics_text
+          .as_deref()
+          .and_then(|raw| crate::infra::subsonic::parse_embedded_lyrics(raw, "local_embedded"))
+      });
+    (meta.quality, meta.isrc, lyrics)
+  }
+  #[cfg(not(feature = "subsonic"))]
+  {
+    let _ = path;
+    (None, None, None)
+  }
+}
+
+fn commit_index(
+  guard: &mut App,
+  target: usize,
+  info: crate::core::plugin_api::TrackInfo,
+  quality: Option<String>,
+  isrc: Option<String>,
+) {
   if let Some(local) = guard.local_playback.as_mut() {
     local.index = target;
     local.advancing = false;
@@ -524,6 +596,8 @@ fn commit_index(guard: &mut App, target: usize, info: crate::core::plugin_api::T
     local.artists = info.artists.join(", ");
     local.album = info.album;
     local.duration_ms = info.duration_ms;
+    local.quality = quality;
+    local.isrc = isrc;
   }
 }
 
@@ -630,13 +704,21 @@ async fn set_error(app: &Arc<Mutex<App>>, message: String) {
 /// The configured music-library root, or `None` (with a status message) if it
 /// is unset.
 async fn music_root(app: &Arc<Mutex<App>>) -> Option<String> {
-  let root = app
+  let mut root = app
     .lock()
     .await
     .user_config
     .behavior
     .local_music_path
     .clone();
+  #[cfg(not(test))]
+  if root.is_none() {
+    if let Some(archive) = crate::core::paths::music_archive_dir() {
+      if std::fs::create_dir_all(&archive).is_ok() {
+        root = Some(archive.to_string_lossy().to_string());
+      }
+    }
+  }
   if root.is_none() {
     set_error(
       app,

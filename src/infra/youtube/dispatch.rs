@@ -1746,7 +1746,7 @@ pub(crate) async fn refetch_active_karaoke_lyrics(
   app: Arc<Mutex<App>>,
   force: bool,
 ) {
-  let (title, artist, duration_ms, _provider_idx) = {
+  let (title, artist, duration_ms, isrc, _provider_idx) = {
     let guard = app.lock().await;
     let playing = if let Some(queue_track) = if let Some(crate::infra::queue::QueueNowPlaying::Decoded(d)) = guard.queue_now.as_ref() {
       Some(&d.track)
@@ -1755,20 +1755,48 @@ pub(crate) async fn refetch_active_karaoke_lyrics(
     } else {
       None
     } {
-      Some((queue_track.name.clone(), queue_track.artists.join(", "), if queue_track.duration_ms > 0 { Some(queue_track.duration_ms) } else { None }))
+      Some((queue_track.name.clone(), queue_track.artists.join(", "), if queue_track.duration_ms > 0 { Some(queue_track.duration_ms) } else { None }, None))
+    } else if let Some(sub) = {
+      #[cfg(feature = "subsonic")]
+      { guard.subsonic_playback.as_ref() }
+      #[cfg(not(feature = "subsonic"))]
+      { None::<&()> }
+    } {
+      #[cfg(feature = "subsonic")]
+      {
+        sub.current().map(|t| (t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, sub.isrc.clone()))
+      }
+      #[cfg(not(feature = "subsonic"))]
+      { None }
+    } else if let Some(_local) = {
+      #[cfg(feature = "local-files")]
+      { guard.local_playback.as_ref() }
+      #[cfg(not(feature = "local-files"))]
+      { None::<&()> }
+    } {
+      #[cfg(feature = "local-files")]
+      {
+        Some((_local.name.clone(), _local.artists.clone(), if _local.duration_ms > 0 { Some(_local.duration_ms) } else { None }, _local.isrc.clone()))
+      }
+      #[cfg(not(feature = "local-files"))]
+      { None }
     } else if let Some(yt) = guard.youtube_playback.as_ref() {
-      yt.current().map(|t| (t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }))
+      yt.current().map(|t| (t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, None))
     } else if let Some(l) = guard.lossless_playback.as_ref() {
-      l.current_track.as_ref().map(|t| (t.clean_title.clone(), t.artist.clone(), if t.duration_ms > 0 { Some(t.duration_ms as u64) } else { None }))
+      l.current_track.as_ref().map(|t| (t.clean_title.clone(), t.artist.clone(), if t.duration_ms > 0 { Some(t.duration_ms as u64) } else { None }, t.isrc.clone()))
+    } else if let Some(snapshot) = crate::infra::media_metadata::tracking_playback_snapshot(&guard) {
+      let primary_artist = snapshot.primary_artist();
+      let dur = if snapshot.metadata.duration_ms > 0 { Some(snapshot.metadata.duration_ms as u64) } else { None };
+      Some((snapshot.metadata.title, primary_artist, dur, None))
     } else if guard.view.track_table_index < guard.track_table.tracks.len() {
       let t = &guard.track_table.tracks[guard.view.track_table_index];
-      Some((t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }))
+      Some((t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, None))
     } else {
       None
     };
 
     match playing {
-      Some((t, a, d)) => (t, a, d.unwrap_or(0), ()),
+      Some((t, a, d, i)) => (t, a, d.unwrap_or(0), i, ()),
       None => return,
     }
   };
@@ -1824,16 +1852,21 @@ pub(crate) async fn refetch_active_karaoke_lyrics(
     timeline = client.search_lyrics(&title).await.ok();
   }
 
-  // 6. Paxsenix fallback with "clean_artist clean_title"
+  // 6. Paxsenix fallback with ISRC (when available) or "clean_artist clean_title"
   if timeline.is_none() {
-    let query_str = if !clean_artist.is_empty() && clean_artist != "Unknown Artist" {
-      format!("{} {}", clean_artist, clean_title)
-    } else {
-      clean_title.clone()
-    };
     let url = "https://lyrics.paxsenix.org/lyrics";
     let http = reqwest::Client::new();
-    if let Ok(resp) = http.get(url).query(&[("q", &query_str)]).send().await {
+    let req = if let Some(code) = isrc.as_deref().filter(|s| !s.trim().is_empty()) {
+      http.get(url).query(&[("isrc", code)])
+    } else {
+      let query_str = if !clean_artist.is_empty() && clean_artist != "Unknown Artist" {
+        format!("{} {}", clean_artist, clean_title)
+      } else {
+        clean_title.clone()
+      };
+      http.get(url).query(&[("q", query_str)])
+    };
+    if let Ok(resp) = req.send().await {
       if let Ok(text) = resp.text().await {
         if text.trim_start().starts_with('<') {
           timeline = crate::lyrics::paxsenix_ttml::parse_apple_music_ttml(&text, "paxsenix_ttml").ok();

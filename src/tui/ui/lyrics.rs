@@ -80,14 +80,10 @@ fn draw_rich_karaoke_stage(
   let theme = &app.user_config.theme;
   let offset_ms = app.view.lyrics_view.timing_offset_ms;
 
-  #[cfg(feature = "youtube")]
-  let current_time_ms = if let Some(yt) = app.youtube_playback.as_ref() {
-    (yt.player.position().as_millis() as i64) + offset_ms
-  } else {
-    (app.song_progress_ms as i64) + offset_ms
-  };
-  #[cfg(not(feature = "youtube"))]
-  let current_time_ms = (app.song_progress_ms as i64) + (offset_ms as i64);
+  let current_time_ms = crate::infra::media_metadata::current_playback_snapshot(app)
+    .map(|s| s.progress_ms as i64)
+    .unwrap_or(app.song_progress_ms as i64)
+    + offset_ms;
 
   let break_info = detect_instrumental_break(timeline, current_time_ms);
   let break_height = if break_info.is_some() { 3 } else { 0 };

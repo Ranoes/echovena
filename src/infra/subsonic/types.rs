@@ -51,6 +51,46 @@ pub struct SubsonicResponse {
   pub search_result3: Option<SearchResult3>,
   /// `getSong` → `song`.
   pub song: Option<SubsonicSong>,
+  /// `getLyricsBySongId` → `lyricsList`.
+  #[serde(rename = "lyricsList")]
+  pub lyrics_list: Option<LyricsListWrapper>,
+  /// `startScan` / `getScanStatus` → `scanStatus`.
+  #[serde(rename = "scanStatus")]
+  pub scan_status: Option<ScanStatus>,
+}
+
+/// `startScan` / `getScanStatus` payload.
+#[derive(Debug, Deserialize)]
+pub struct ScanStatus {
+  #[serde(default)]
+  pub scanning: bool,
+  #[serde(default)]
+  pub count: Option<u64>,
+}
+
+/// OpenSubsonic `getLyricsBySongId` → `lyricsList`.
+#[derive(Debug, Default, Deserialize)]
+pub struct LyricsListWrapper {
+  #[serde(rename = "structuredLyrics", default)]
+  pub structured_lyrics: Vec<StructuredLyrics>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct StructuredLyrics {
+  #[serde(default)]
+  pub synced: bool,
+  #[serde(default)]
+  pub offset: i64,
+  #[serde(default)]
+  pub line: Vec<StructuredLyricLine>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct StructuredLyricLine {
+  #[serde(default)]
+  pub start: Option<i64>,
+  #[serde(default)]
+  pub value: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +190,14 @@ pub struct SubsonicSong {
   pub cover_art: Option<String>,
   #[serde(default, deserialize_with = "de_one_or_many")]
   pub isrc: Vec<String>,
+  #[serde(rename = "bitRate", default)]
+  pub bit_rate: Option<u32>,
+  #[serde(rename = "bitDepth", default)]
+  pub bit_depth: Option<u32>,
+  #[serde(rename = "samplingRate", default)]
+  pub sampling_rate: Option<u32>,
+  #[serde(default)]
+  pub suffix: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

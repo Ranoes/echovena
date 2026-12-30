@@ -912,7 +912,7 @@ fn draw_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     queue_position: (local.queue.len() > 1).then(|| (local.index + 1, local.queue.len())),
     live: false,
     show_modes: true,
-    quality: None,
+    quality: local.quality.clone(),
   };
   render_local_playbar(f, app, layout_chunk, &view);
 }
@@ -926,7 +926,7 @@ fn draw_subsonic_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   };
   let track = subsonic.current();
   let view = LocalPlaybarView {
-    source_label: "Subsonic",
+    source_label: "Mornye FLAC",
     name: track.map(|t| t.name.clone()).unwrap_or_default(),
     artists: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
     is_playing: !subsonic.player.is_paused(),
@@ -937,7 +937,7 @@ fn draw_subsonic_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       .then(|| (subsonic.index + 1, subsonic.tracks.len())),
     live: false,
     show_modes: true,
-    quality: None,
+    quality: subsonic.quality.clone().or_else(|| Some("FLAC".to_string())),
   };
   render_local_playbar(f, app, layout_chunk, &view);
 }

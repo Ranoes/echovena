@@ -119,6 +119,27 @@ impl App {
     self.display_revisions.bump(DisplayDomain::Lyrics);
   }
 
+  /// Publish or clear the active rich karaoke timeline from non-TUI producers
+  /// (Subsonic, Local Files, YouTube) without writing `app.view.*` outside `core/app/`.
+  pub(crate) fn set_karaoke_timeline(
+    &mut self,
+    timeline: Option<crate::lyrics::KaraokeTimeline>,
+  ) {
+    if let Some(ref tl) = timeline {
+      let lines: Vec<(u128, String)> = tl
+        .lines
+        .iter()
+        .map(|l| (l.start_time_ms.max(0) as u128, l.text.clone()))
+        .collect();
+      let synced = tl.sync_type != crate::lyrics::SyncType::Unsynced;
+      self.set_lyrics(LyricsStatus::Found, Some(lines), synced);
+    } else {
+      self.set_lyrics(LyricsStatus::NotStarted, None, false);
+    }
+    self.view.active_karaoke_timeline = timeline;
+    self.view.lyrics_view.reset();
+  }
+
   /// Playback progress adjusted by the user's lyric timing nudge, for
   /// matching against lyric timestamps.
   pub fn lyric_progress_ms(&self) -> u128 {

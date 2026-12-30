@@ -131,7 +131,33 @@ fn get_single_next_up_track(app: &App) -> Option<(String, String, u64)> {
         return Some((track.name.clone(), artist, track.duration_ms / 1000));
     }
 
-    // 2. YouTube playback playlist upcoming
+    // 2. Subsonic / Mornye playback upcoming
+    #[cfg(feature = "subsonic")]
+    if let Some(sub) = app.subsonic_playback.as_ref() {
+        if let Some(track) = sub.tracks.get(sub.index + 1) {
+            let artist = if track.artists.is_empty() {
+                "Unknown Artist".to_string()
+            } else {
+                track.artists.join(", ")
+            };
+            return Some((track.name.clone(), artist, track.duration_ms / 1000));
+        }
+    }
+
+    // 3. Local PC playback upcoming
+    #[cfg(feature = "local-files")]
+    if let Some(local) = app.local_playback.as_ref() {
+        if let Some(uri) = local.queue.get(local.index + 1) {
+            let name = std::path::Path::new(uri.trim_start_matches("file://"))
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Local Track")
+                .to_string();
+            return Some((name, "Local PC".to_string(), 0));
+        }
+    }
+
+    // 4. YouTube playback playlist upcoming
     #[cfg(feature = "youtube")]
     if let Some(yt) = app.youtube_playback.as_ref() {
         if let Some(track) = yt.tracks.get(yt.index + 1) {
@@ -289,7 +315,40 @@ pub fn draw_karaoke_stage_view(f: &mut Frame<'_>, app: &App) {
     );
 
     let state_str = if is_playing { "▶ Playing" } else { "⏸ Paused" };
-    let status_line = format!("{}  •  Opus 160k  •  Vol {}%", state_str, app.desired_volume());
+    let quality_label = {
+        #[cfg(feature = "subsonic")]
+        if let Some(sub) = app.subsonic_playback.as_ref() {
+            sub.quality.clone().unwrap_or_else(|| "Lossless FLAC".to_string())
+        } else {
+            #[cfg(feature = "local-files")]
+            if let Some(local) = app.local_playback.as_ref() {
+                local.quality.clone().unwrap_or_else(|| "Local Audio".to_string())
+            } else if let Some(lossless) = app.lossless_playback.as_ref() {
+                lossless.telemetry_string()
+            } else if app.active_source == crate::core::source::Source::Spotify && app.spotify_connected {
+                "Spotify".to_string()
+            } else {
+                "YouTube Opus 160k".to_string()
+            }
+            #[cfg(not(feature = "local-files"))]
+            if let Some(lossless) = app.lossless_playback.as_ref() {
+                lossless.telemetry_string()
+            } else if app.active_source == crate::core::source::Source::Spotify && app.spotify_connected {
+                "Spotify".to_string()
+            } else {
+                "YouTube Opus 160k".to_string()
+            }
+        }
+        #[cfg(not(feature = "subsonic"))]
+        {
+            if let Some(lossless) = app.lossless_playback.as_ref() {
+                lossless.telemetry_string()
+            } else {
+                "YouTube Opus 160k".to_string()
+            }
+        }
+    };
+    let status_line = format!("{}  •  {}  •  Vol {}%", state_str, quality_label, app.desired_volume());
 
     let playbar_widget = Paragraph::new(vec![
         Line::from(Span::styled(progress_line, Style::default().fg(theme.playbar_progress.into()))),
