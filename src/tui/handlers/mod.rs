@@ -144,7 +144,7 @@ pub fn handle_app(key: Key, app: &mut App) {
   // Relay Health modal: intercept keys when visible.
   if app.view.relay_status_visible {
     match key {
-      Key::Esc | Key::Char('q') | Key::Char('R') | Key::Char('r') => {
+      Key::Esc | Key::Char('q') | Key::Char('\\') | Key::Alt('r') => {
         app.view.relay_status_visible = false;
       }
       k if k == app.user_config.keys.back => {
@@ -767,6 +767,13 @@ pub fn handle_app(key: Key, app: &mut App) {
           app.view.url_import_status = None;
           app.view.url_import_in_progress = false;
         }
+      }
+    }
+    Key::Char('\\') | Key::Alt('r') => {
+      if is_input_mode(app) {
+        handle_block_events(key, app);
+      } else {
+        app.view.relay_status_visible = !app.view.relay_status_visible;
       }
     }
     Key::Char('i') => {
@@ -2589,5 +2596,34 @@ mod tests {
     assert!(app.view.url_import_visible, "pasting a URL on normal screen should auto-open modal");
     let input: String = app.view.url_import_input.iter().collect();
     assert_eq!(input, test_url);
+  }
+
+  #[test]
+  fn test_relay_status_modal_bound_to_backslash_and_alt_r_not_shift_r() {
+    let mut app = App::default();
+    assert!(!app.view.relay_status_visible);
+
+    // Shift+R remains Shuffle and must not open Relay Health.
+    handle_app(Key::Char('R'), &mut app);
+    assert!(!app.view.relay_status_visible);
+
+    // Backslash opens and closes the modal.
+    handle_app(Key::Char('\\'), &mut app);
+    assert!(app.view.relay_status_visible);
+    handle_app(Key::Char('\\'), &mut app);
+    assert!(!app.view.relay_status_visible);
+
+    // Alt+r toggles the modal, Esc closes it.
+    handle_app(Key::Alt('r'), &mut app);
+    assert!(app.view.relay_status_visible);
+    handle_app(Key::Esc, &mut app);
+    assert!(!app.view.relay_status_visible);
+
+    // Inside Input mode, backslash is literal text and must not open the modal.
+    app.set_current_route_state(Some(ActiveBlock::Input), Some(ActiveBlock::Input));
+    handle_app(Key::Char('\\'), &mut app);
+    assert!(!app.view.relay_status_visible);
+    let typed: String = app.view.input.iter().collect();
+    assert_eq!(typed, "\\");
   }
 }

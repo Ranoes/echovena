@@ -199,6 +199,7 @@ pub(crate) async fn build_sync_source(app: &Arc<Mutex<App>>) -> Result<SubsonicS
     )
   };
 
+  #[cfg(not(test))]
   let registry_provider = crate::config::providers::ProviderRegistry::load_or_create_default()
     .ok()
     .and_then(|reg| {
@@ -207,6 +208,8 @@ pub(crate) async fn build_sync_source(app: &Arc<Mutex<App>>) -> Result<SubsonicS
         .into_iter()
         .find(|p| p.enabled && p.provider_type == "opensubsonic")
     });
+  #[cfg(test)]
+  let registry_provider: Option<crate::config::providers::AudioProviderConfig> = None;
 
   let (candidates, resolved_username, pass_env) = if let Some(raw_url) = url {
     let mut urls: Vec<String> = raw_url

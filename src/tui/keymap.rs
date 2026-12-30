@@ -552,6 +552,12 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.dj_pick_model),
       help.context_ai_dj,
     ),
+    row(
+      "Toggle Relay & Provider Health modal",
+      Literal("\\ | <Alt+r>"),
+      help.context_general,
+    )
+    .category(HelpCategory::System),
   ]
 }
 
