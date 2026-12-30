@@ -57,9 +57,36 @@ pub struct SubsonicResponse {
   /// `startScan` / `getScanStatus` → `scanStatus`.
   #[serde(rename = "scanStatus")]
   pub scan_status: Option<ScanStatus>,
+  /// getAlbumList2 -> albumList2.
+  #[serde(rename = "albumList2")]
+  pub album_list2: Option<AlbumList2Wrapper>,
+  /// getAlbum -> album.
+  pub album: Option<SubsonicAlbumDetail>,
 }
 
 /// `startScan` / `getScanStatus` payload.
+#[derive(Debug, Deserialize)]
+pub struct AlbumList2Wrapper {
+  #[serde(default)]
+  pub album: Vec<SubsonicAlbumSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SubsonicAlbumSummary {
+  pub id: String,
+  pub name: String,
+  #[serde(default)]
+  pub artist: Option<String>,
+  #[serde(default, rename = "songCount")]
+  pub song_count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SubsonicAlbumDetail {
+  #[serde(default)]
+  pub song: Vec<SubsonicSong>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ScanStatus {
   #[serde(default)]

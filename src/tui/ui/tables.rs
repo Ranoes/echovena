@@ -269,9 +269,63 @@ fn episode_table_item(episode: &EpisodeInfo, columns: &[ResolvedColumn], app: &A
   }
 }
 
-/// Render the Local Files folder browser: a selectable list of folders (one per
-/// subdirectory of the configured music directory), each with its track count.
+/// Format a local folder path like `Artist/Album` into an album-structured label.
+fn format_local_album_label(app: &App, folder: &crate::core::plugin_api::PlaylistInfo) -> String {
+  let raw = folder.display_name(app.strings());
+  let display = if let Some((artist, album)) = raw.rsplit_once('/') {
+    format!("\u{1F4BF} {} — {}", album.trim(), artist.trim())
+  } else {
+    format!("\u{1F4BF} {}", raw)
+  };
+  if folder.track_count > 0 {
+    app.strings().screens.folder_tracks(&display, folder.track_count)
+  } else {
+    display
+  }
+}
+
+/// Entries `(uri, display_label)` shown in the Library screen for the active view mode.
+pub fn library_entries(app: &App) -> Vec<(String, String)> {
+  use crate::core::app::LibraryViewMode;
+  let mut out = Vec::new();
+  let mode = app.view.library_view_mode;
+
+  if matches!(mode, LibraryViewMode::Combined | LibraryViewMode::LocalAlbum) {
+    for folder in app.local_playlists() {
+      let label = format_local_album_label(app, folder);
+      let prefixed = if mode == LibraryViewMode::Combined {
+        format!("[LOCAL] {label}")
+      } else {
+        label
+      };
+      out.push((folder.uri.clone(), prefixed));
+    }
+  }
+
+  #[cfg(feature = "subsonic")]
+  if matches!(mode, LibraryViewMode::Combined | LibraryViewMode::MornyeOnly) {
+    for pl in app.subsonic_playlists() {
+      let base = if pl.track_count > 0 {
+        app.strings().screens.folder_tracks(pl.display_name(app.strings()), pl.track_count)
+      } else {
+        pl.display_name(app.strings()).to_string()
+      };
+      let prefixed = if mode == LibraryViewMode::Combined {
+        format!("[MORNYE] \u{1F4BF} {base}")
+      } else {
+        format!("\u{1F4BF} {base}")
+      };
+      out.push((pl.uri.clone(), prefixed));
+    }
+  }
+
+  out
+}
+
+/// Render the unified Library browser with 3 views:
+/// Combined (Local + Mornye), Local Offline (Album-structured), and Mornye Server Only.
 pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
+  use crate::core::app::LibraryViewMode;
   use ratatui::{
     layout::{Constraint, Layout},
     style::{Modifier, Style},
@@ -285,7 +339,7 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     .unwrap_or_else(|| "~/Music/EchoVena".to_string());
   let (banner_area, list_area) = if layout_chunk.height >= 6 {
     let [top, bottom] = layout_chunk.layout(&Layout::vertical([
-      Constraint::Length(3),
+      Constraint::Length(4),
       Constraint::Min(3),
     ]));
     (Some(top), bottom)
@@ -294,23 +348,45 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   };
 
   if let Some(area) = banner_area {
-    let banner = Paragraph::new(Line::from(vec![
-      Span::styled(
-        format!(" {} ", st.badge),
-        Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
-      ),
-      Span::styled("Folder: ", Style::default().fg(app.user_config.theme.inactive.into())),
-      Span::styled(folder_hint, Style::default().fg(app.user_config.theme.text.into())),
-      Span::styled("  │  ", Style::default().fg(app.user_config.theme.inactive.into())),
-      Span::styled("Enter", Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
-      Span::raw(": Open folder"),
-    ]))
+    let mode = app.view.library_view_mode;
+    let tab_span = |m: LibraryViewMode, label: &'static str, accent: ratatui::style::Color| {
+      if mode == m {
+        Span::styled(
+          format!(" ● [{label}] "),
+          Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        )
+      } else {
+        Span::styled(
+          format!(" ○ {label} "),
+          Style::default().fg(app.user_config.theme.inactive.into()),
+        )
+      }
+    };
+    let mornye_accent = super::util::source_theme(crate::core::source::Source::Subsonic).accent;
+    let banner = Paragraph::new(vec![
+      Line::from(vec![
+        tab_span(LibraryViewMode::Combined, "1: Combined (Local + Mornye)", app.user_config.theme.selected.into()),
+        Span::styled("│", Style::default().fg(app.user_config.theme.inactive.into())),
+        tab_span(LibraryViewMode::LocalAlbum, "2: Local Offline (Albums)", st.accent),
+        Span::styled("│", Style::default().fg(app.user_config.theme.inactive.into())),
+        tab_span(LibraryViewMode::MornyeOnly, "3: Mornye Server Only", mornye_accent),
+      ]),
+      Line::from(vec![
+        Span::styled("  Folder: ", Style::default().fg(app.user_config.theme.inactive.into())),
+        Span::styled(folder_hint, Style::default().fg(app.user_config.theme.text.into())),
+        Span::styled("  │  ", Style::default().fg(app.user_config.theme.inactive.into())),
+        Span::styled("Tab/1-3", Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
+        Span::raw(": Switch View  "),
+        Span::styled("Enter", Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
+        Span::raw(": Open"),
+      ]),
+    ])
     .block(
       Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(st.accent))
-        .title(Span::styled(" Offline Music on This PC ", Style::default().fg(st.accent).add_modifier(Modifier::BOLD))),
+        .title(Span::styled(" Library (Offline Albums & Mornye Server) ", Style::default().fg(st.accent).add_modifier(Modifier::BOLD))),
     );
     f.render_widget(banner, area);
   }
@@ -321,26 +397,15 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     current_route.hovered_block == ActiveBlock::LocalBrowser,
   );
 
-  let items: Vec<String> = app
-    .local_playlists()
-    .iter()
-    .map(|folder| {
-      if folder.track_count > 0 {
-        app
-          .strings()
-          .screens
-          .folder_tracks(folder.display_name(app.strings()), folder.track_count)
-      } else {
-        folder.display_name(app.strings()).to_string()
-      }
-    })
-    .collect();
+  let entries = library_entries(app);
+  let items: Vec<String> = entries.into_iter().map(|(_, label)| label).collect();
 
-  let title = if app.local_playlists().is_empty() {
+  let title = if items.is_empty() {
     app.strings().screens.local_files_empty
   } else {
     app.strings().screens.local_files
   };
+  let selected = (!items.is_empty()).then(|| app.view.local_playlists_index.min(items.len() - 1));
 
   super::util::draw_selectable_list(
     f,
@@ -349,7 +414,7 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     title,
     &items,
     highlight_state,
-    Some(app.view.local_playlists_index),
+    selected,
     &app.view.local_files_scroll_offset,
   );
 }

@@ -48,6 +48,14 @@ impl StatsColumn {
   }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LibraryViewMode {
+  #[default]
+  Combined,
+  LocalAlbum,
+  MornyeOnly,
+}
+
 #[derive(Default)]
 pub struct ViewState {
   /// Terminal geometry as of the last frame. The small/large search limits
@@ -82,6 +90,10 @@ pub struct ViewState {
   pub queue_selected_index: usize,
   /// Cursor in the Local Files folder list.
   pub local_playlists_index: usize,
+  /// Active tab inside the unified Library view (Combined / Local Albums / Mornye Only).
+  pub library_view_mode: LibraryViewMode,
+  /// Last background playlist sync summary shown in Playlist Sync.
+  pub last_playlist_sync_summary: Option<String>,
   /// Hold the last sidebar block the user was on.
   /// Defaults to [`SidebarBlock::Library`]
   pub last_sidebar_block: SidebarBlock,

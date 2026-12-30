@@ -321,6 +321,12 @@ impl App {
     self.dispatch(IoEvent::BeginSpotifyLogin);
   }
 
+  /// Refresh Mornye/Subsonic playlists and albums for the Library view.
+  #[allow(dead_code)]
+  pub(crate) fn refresh_mornye_library(&mut self) {
+    self.dispatch(IoEvent::GetSubsonicPlaylists);
+  }
+
   // The navigation_stack actually only controls the large block to the right of `library` and
   // `playlists`
   pub fn push_navigation_stack(&mut self, next_route_id: RouteId, next_active_block: ActiveBlock) {

@@ -6,19 +6,56 @@ use crate::tui::event::Key;
 /// subdirectory of the configured music directory). Enter opens a folder's
 /// tracks in the shared track table.
 pub fn handler(key: Key, app: &mut App) {
+  use crate::core::app::LibraryViewMode;
+  let entries = crate::tui::ui::tables::library_entries(app);
+
   match key {
     k if common_key_events::toward_sidebar_event(k, &app.user_config) => {
       common_key_events::focus_sidebar(app)
     }
+    Key::Tab | Key::Right | Key::Char('l') => {
+      app.view.library_view_mode = match app.view.library_view_mode {
+        LibraryViewMode::Combined => LibraryViewMode::LocalAlbum,
+        LibraryViewMode::LocalAlbum => LibraryViewMode::MornyeOnly,
+        LibraryViewMode::MornyeOnly => LibraryViewMode::Combined,
+      };
+      app.view.local_playlists_index = 0;
+      if !matches!(app.view.library_view_mode, LibraryViewMode::LocalAlbum) {
+        #[cfg(feature = "subsonic")]
+        if app.subsonic_playlists().is_empty() {
+          app.refresh_mornye_library();
+        }
+      }
+    }
+    Key::Char('1') => {
+      app.view.library_view_mode = LibraryViewMode::Combined;
+      app.view.local_playlists_index = 0;
+      #[cfg(feature = "subsonic")]
+      if app.subsonic_playlists().is_empty() {
+        app.refresh_mornye_library();
+      }
+    }
+    Key::Char('2') => {
+      app.view.library_view_mode = LibraryViewMode::LocalAlbum;
+      app.view.local_playlists_index = 0;
+    }
+    Key::Char('3') => {
+      app.view.library_view_mode = LibraryViewMode::MornyeOnly;
+      app.view.local_playlists_index = 0;
+      #[cfg(feature = "subsonic")]
+      if app.subsonic_playlists().is_empty() {
+        app.refresh_mornye_library();
+      }
+    }
     k if common_key_events::down_event(k, &app.user_config.keys) => {
       app.view.local_playlists_index = common_key_events::on_down_press_handler(
-        app.local_playlists(),
+        &entries,
         Some(app.view.local_playlists_index),
       );
     }
     k if common_key_events::up_event(k, &app.user_config.keys) => {
       app.view.local_playlists_index = common_key_events::on_up_press_handler(
-        app.local_playlists(),
+        &entries,
         Some(app.view.local_playlists_index),
       );
     }
@@ -27,17 +64,16 @@ pub fn handler(key: Key, app: &mut App) {
     }
     k if common_key_events::middle_event(k) => {
       app.view.local_playlists_index =
-        common_key_events::on_middle_press_handler(app.local_playlists());
+        common_key_events::on_middle_press_handler(&entries);
     }
     k if common_key_events::low_event(k) => {
       app.view.local_playlists_index =
-        common_key_events::on_low_press_handler(app.local_playlists());
+        common_key_events::on_low_press_handler(&entries);
     }
     Key::Enter => {
-      let uri = app
-        .local_playlists()
+      let uri = entries
         .get(app.view.local_playlists_index)
-        .map(|folder| folder.uri.clone());
+        .map(|(uri, _)| uri.clone());
       super::playlist::open_source_playlist(app, uri);
     }
     _ => {}

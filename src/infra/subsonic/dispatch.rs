@@ -377,7 +377,14 @@ async fn load_subsonic_playlists(app: &Arc<Mutex<App>>) {
     let _ = source.start_scan().await;
   }
   match source.playlists().await {
-    Ok(playlists) => {
+    Ok(mut playlists) => {
+      if let Ok(albums) = source.get_album_list().await {
+        for alb in albums {
+          if !playlists.iter().any(|p| p.uri == alb.uri) {
+            playlists.push(alb);
+          }
+        }
+      }
       let should_populate_library = {
         let mut guard = app.lock().await;
         *guard.subsonic_playlists_mut() = playlists;

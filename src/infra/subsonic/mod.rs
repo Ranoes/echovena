@@ -298,6 +298,28 @@ impl SubsonicSource {
 
   /// Trigger a library rescan on the Subsonic / Mornye server (`startScan.view`).
   /// Non-fatal if the server does not support scanning or rejects the request.
+  /// Fetch albums from the Mornye/Subsonic server (getAlbumList2.view).
+  pub async fn get_album_list(&self) -> Result<Vec<PlaylistInfo>> {
+    let url = format!("{}&type=alphabeticalByName&size=200", self.endpoint_url("getAlbumList2.view"));
+    let resp = self.fetch(&url).await?;
+    let albums = resp.album_list2.map(|w| w.album).unwrap_or_default();
+    Ok(albums.into_iter().map(|a| PlaylistInfo {
+      generated_name: None,
+      uri: format!("subsonic:album:{}", a.id),
+      name: match a.artist.as_deref().filter(|s| !s.is_empty()) {
+        Some(art) => format!("{} — {}", a.name, art),
+        None => a.name,
+      },
+      owner: a.artist.unwrap_or_else(|| "Mornye".to_string()),
+      track_count: a.song_count,
+      id: Some(a.id),
+      owner_id: None,
+      collaborative: false,
+      public: None,
+      image_url: None,
+    }).collect())
+  }
+
   pub async fn start_scan(&self) -> Result<()> {
     let url = self.endpoint_url("startScan.view");
     self.fetch(&url).await?;
@@ -981,6 +1003,12 @@ impl MediaSource for SubsonicSource {
   }
 
   async fn tracks(&self, playlist_uri: &str) -> Result<Vec<TrackInfo>> {
+    if let Some(album_id) = playlist_uri.strip_prefix("subsonic:album:") {
+      let url = format!("{}&id={}", self.endpoint_url("getAlbum.view"), url_encode(album_id));
+      let resp = self.fetch(&url).await?;
+      let songs = resp.album.map(|a| a.song).unwrap_or_default();
+      return Ok(songs.iter().map(|s| self.song_to_track_info(s)).collect());
+    }
     let id = playlist_id_from_uri(playlist_uri)?;
     Ok(
       self
