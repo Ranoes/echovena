@@ -62,15 +62,28 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     current_route.hovered_block == ActiveBlock::Home,
   );
 
+  let st = super::util::source_theme(app.active_source);
+  let dl_short = match app.active_download_source {
+    crate::core::source::DownloadSource::MornyeServer => "Mornye FLAC",
+    crate::core::source::DownloadSource::YouTubeOpus => "YouTube Opus",
+    crate::core::source::DownloadSource::TidalFlac => "Tidal FLAC",
+    crate::core::source::DownloadSource::QobuzFlac => "Qobuz FLAC",
+  };
+  let base_color = get_color(highlight_state, app.user_config.theme);
   let welcome = Block::default()
-    .title(Span::styled(
-      app.strings().screens.welcome,
-      get_color(highlight_state, app.user_config.theme),
-    ))
+    .title(Line::from(vec![
+      Span::styled(app.strings().screens.welcome, base_color),
+      Span::styled(" │ ", Style::default().fg(app.user_config.theme.inactive.into())),
+      Span::styled(st.badge, Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
+      Span::styled(
+        format!("  [Save target: {}] ", dl_short),
+        Style::default().fg(app.user_config.theme.hint.into()),
+      ),
+    ]))
     .style(app.user_config.theme.base_style())
     .borders(Borders::ALL)
     .border_type(BorderType::Rounded)
-    .border_style(get_color(highlight_state, app.user_config.theme));
+    .border_style(base_color);
   f.render_widget(welcome, layout_chunk);
 
   // Banner gradient is recomputed each frame for animation. When disabled,
@@ -120,6 +133,42 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     counter_message,
     counter_style,
   )]));
+  changelog_lines.push(Line::from(""));
+
+  // Active Mode & 3-Step Quick Start strip
+  let key_hi = Style::default()
+    .fg(app.user_config.theme.selected.into())
+    .add_modifier(Modifier::BOLD);
+  let dim = Style::default().fg(app.user_config.theme.inactive.into());
+  let body = Style::default().fg(app.user_config.theme.text.into());
+  changelog_lines.push(Line::from(vec![
+    Span::styled("Active Mode: ", dim),
+    Span::styled(st.badge, Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
+    Span::styled(format!(" {}   │   Download: ", st.desc), dim),
+    Span::styled(dl_short, Style::default().fg(app.user_config.theme.active.into()).add_modifier(Modifier::BOLD)),
+  ]));
+  changelog_lines.push(Line::from(vec![
+    Span::styled("Quick Start: ", Style::default().fg(app.user_config.theme.active.into()).add_modifier(Modifier::BOLD)),
+    Span::styled("1) [/]", key_hi),
+    Span::styled(" Search & Enter to play   ", body),
+    Span::styled("2) [i]", key_hi),
+    Span::styled(" Switch Mode (YT/Mornye/Spotify/Local)   ", body),
+    Span::styled("3) [s/S]", key_hi),
+    Span::styled(" Save Offline", body),
+  ]));
+  changelog_lines.push(Line::from(vec![
+    Span::styled("More:        ", dim),
+    Span::styled("[T]", key_hi),
+    Span::styled(" Karaoke  ", body),
+    Span::styled("[I]", key_hi),
+    Span::styled(" Import URL  ", body),
+    Span::styled("[Ctrl+s]", key_hi),
+    Span::styled(" Sync Playlists  ", body),
+    Span::styled("[\\]", key_hi),
+    Span::styled(" Server Health  ", body),
+    Span::styled("[?]", key_hi),
+    Span::styled(" Full Help", body),
+  ]));
   changelog_lines.push(Line::from(""));
 
   // The cached changelog lines are pre-wrapped to the area width (one line ==
@@ -608,15 +657,17 @@ fn build_changelog_lines(
   );
 
   let shortcuts = [
-    ("  /            ", "Search YouTube/YTMusic, or paste any video/playlist URL"),
+    ("  i            ", "Switch Mode/Source (YouTube | Mornye FLAC | Spotify | Local PC) & Downloader"),
+    ("  /            ", "Search active source (blank Enter lists all Mornye FLAC tracks)"),
+    ("  I            ", "Import any public Spotify or YouTube playlist/album/track URL"),
+    ("  Ctrl+s       ", "Run Cloud Playlist Sync (Spotify OAuth / sp_dc & YouTube)"),
     ("  Space        ", "Play / Pause active playback"),
     ("  < / >        ", "Previous / Next track in queue"),
-    ("  T            ", "Now Playing Dashboard (Live Lyrics & Cover Art)"),
-    ("  B            ", "Dedicated Fullscreen Lyrics View"),
-    ("  G            ", "Album Information & Full Tracklist"),
-    ("  Q            ", "Play Queue (Two-section active & upcoming)"),
+    ("  T / B        ", "Karaoke Dashboard (T) & Fullscreen Lyrics (B)"),
+    ("  G / Q        ", "Album Tracklist (G) & Play Queue (Q)"),
     ("  e / E        ", "Queue Highlighted Track (e: Play Next, E: End of Queue)"),
     ("  s / S / z    ", "Save Offline (s: highlighted, S: playing, z: playlist/album)"),
+    ("  \\ / Alt+r    ", "Toggle Server / Relay Health modal"),
     ("  ?            ", "Full Help Menu (categorized with Tab)"),
     ("  Ctrl+q       ", "Immediately quit EchoVena"),
   ];

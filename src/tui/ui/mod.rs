@@ -202,7 +202,14 @@ pub fn draw_action_bar(f: &mut Frame<'_>, app: &App, area: Rect) {
   #[cfg(not(feature = "youtube"))]
   let is_advancing = false;
 
-  let mut spans = Vec::new();
+  let st = util::source_theme(app.active_source);
+  let mut spans = vec![
+    Span::styled(
+      format!("{} ", st.badge),
+      Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+    ),
+    Span::styled("│ ", sep_style),
+  ];
   let has_status = status_msg.is_some() || is_syncing || is_importing || is_searching || is_advancing;
 
   if has_status {
@@ -246,15 +253,14 @@ pub fn draw_action_bar(f: &mut Frame<'_>, app: &App, area: Rect) {
   }
 
   let items = [
+    ("i", "Mode/Source"),
     ("/", "Search"),
-    ("T", "Dashboard"),
+    ("T", "Karaoke"),
     ("B", "Lyrics"),
-    ("G", "Album"),
-    ("N", "Art"),
-    ("M", "Mini"),
+    ("s/S", "Save"),
+    ("I", "Import"),
+    ("\\", "Relays"),
     ("Q", "Queue"),
-    ("e/E", "Next/End"),
-    ("s/S/z", "Save"),
     ("?", "Help"),
     ("q", "Back"),
   ];
