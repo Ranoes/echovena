@@ -252,18 +252,26 @@ pub fn draw_action_bar(f: &mut Frame<'_>, app: &App, area: Rect) {
     spans.push(Span::styled("  │  ", sep_style));
   }
 
-  let items = [
-    ("i", "Mode/Source"),
-    ("/", "Search"),
-    ("T", "Karaoke"),
-    ("B", "Lyrics"),
-    ("s/S", "Save"),
-    ("I", "Import"),
-    ("\\", "Relays"),
-    ("Q", "Queue"),
-    ("?", "Help"),
-    ("q", "Back"),
-  ];
+  let items: &[(&str, &str)] = if area.width < 78 {
+    &[("/", "Search"), ("i", "Mode"), ("T", "Lyrics"), ("?", "Help")]
+  } else if area.width < 105 {
+    &[
+      ("/", "Search"),
+      ("i", "Mode"),
+      ("T", "Lyrics"),
+      ("s", "Save"),
+      ("?", "Help"),
+    ]
+  } else {
+    &[
+      ("/", "Search"),
+      ("i", "Mode"),
+      ("T", "Karaoke"),
+      ("B", "Lyrics"),
+      ("s", "Save"),
+      ("?", "Help"),
+    ]
+  };
 
   for (i, (key, label)) in items.iter().enumerate() {
     if i > 0 {

@@ -803,7 +803,7 @@ fn handle_drilldown_events(key: Key, app: &mut App) {
 /// Key handling for the Subsonic / Mornye FLAC search results view: pins
 /// navigation to the single `SongSearch` panel so focus never wanders into
 /// hidden Spotify quadrants, and plays immediately on the first Enter press.
-fn handle_subsonic_key(key: Key, app: &mut App) {
+fn handle_unified_search_key(key: Key, app: &mut App) {
   app.view.search_hovered_block = SearchResultBlock::SongSearch;
   app.view.search_selected_block = SearchResultBlock::SongSearch;
   if app.view.search_selected_tracks_index.is_none() {
@@ -817,6 +817,9 @@ fn handle_subsonic_key(key: Key, app: &mut App) {
     Key::Esc => {
       app.view.search_selected_block = SearchResultBlock::Empty;
       common_key_events::focus_sidebar(app);
+    }
+    Key::Char('/') => {
+      app.set_current_route_state(Some(ActiveBlock::Input), Some(ActiveBlock::Input));
     }
     k if common_key_events::toward_sidebar_event(k, &app.user_config) => {
       app.view.search_selected_block = SearchResultBlock::Empty;
@@ -839,6 +842,12 @@ fn handle_subsonic_key(key: Key, app: &mut App) {
     }
     Key::Char('e') => handle_add_item_to_queue(app),
     Key::Char('E') => handle_add_item_to_queue_end(app),
+    Key::Char('s') => handle_save_track_event(app),
+    Key::Char('w') | Key::Char('W') => {
+      if let Some(t) = selected_search_track_row(app).cloned() {
+        app.begin_add_track_info_to_playlist_flow(&t);
+      }
+    }
     Key::Enter => {
       handle_enter_event_on_selected_block(app);
     }
@@ -856,8 +865,16 @@ pub fn handler(key: Key, app: &mut App) {
     handle_radio_key(key, app);
     return;
   }
-  if app.active_source == Source::Subsonic {
-    handle_subsonic_key(key, app);
+  if matches!(
+    app.active_source,
+    Source::Subsonic | Source::Spotify | Source::Local
+  ) && app.live_search_items.is_empty()
+    && matches!(
+      app.view.search_selected_block,
+      SearchResultBlock::Empty | SearchResultBlock::SongSearch
+    )
+  {
+    handle_unified_search_key(key, app);
     return;
   }
   if !app.live_search_items.is_empty() {

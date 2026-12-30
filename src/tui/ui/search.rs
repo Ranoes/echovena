@@ -6,15 +6,12 @@ use ratatui::{
   layout::{Constraint, Layout, Rect},
   style::{Modifier, Style},
   text::{Line, Span, Text},
-  widgets::{Block, BorderType, Borders, Paragraph, Wrap},
+  widgets::{Block, BorderType, Borders, Paragraph},
   Frame,
 };
 
-use rspotify::model::PlayableItem;
-use rspotify::prelude::Id;
-
 use super::util::{
-  draw_selectable_list, get_color, get_search_results_highlight_state, join_artist_names,
+  draw_selectable_list, get_color, get_search_results_highlight_state,
 };
 
 /// Draws the search input, Help button and Settings button into pre-split
@@ -522,128 +519,304 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
   f.render_widget(results_widget, results_area);
 }
 
-fn draw_subsonic_search_results(f: &mut Frame<'_>, app: &App, area: Rect) {
+fn draw_unified_source_search(f: &mut Frame<'_>, app: &App, area: Rect) {
+  use crate::core::source::Source;
+
   let theme = &app.user_config.theme;
-  let st = super::util::source_theme(crate::core::source::Source::Subsonic);
+  let source = app.active_source;
+  let st = super::util::source_theme(source);
   let [header_area, results_area] = area.layout(&Layout::vertical([
     Constraint::Length(3),
     Constraint::Min(4),
   ]));
 
-  let header = Paragraph::new(Line::from(vec![
+  let (title, box_title, blank_hint) = match source {
+    Source::Subsonic => (
+      "Mornye / Subsonic FLAC Search ",
+      " Source: Subsonic (Mornye FLAC) ",
+      "/: Filter (blank=all)",
+    ),
+    Source::Spotify => (
+      "Spotify Search ",
+      " Source: Spotify ",
+      "/: Search",
+    ),
+    Source::Local => (
+      "Local PC Library Search ",
+      " Source: Local PC ",
+      "/: Filter (blank=all)",
+    ),
+    _ => (
+      "Search ",
+      " Search Results ",
+      "/: Search",
+    ),
+  };
+
+  let mut header_spans = vec![
     Span::styled(
       format!(" {} ", st.badge),
       Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
     ),
     Span::styled(
-      "Mornye / Subsonic FLAC Search ",
+      title,
       Style::default()
         .fg(theme.selected.into())
         .add_modifier(Modifier::BOLD),
     ),
     Span::styled(" │ ", Style::default().fg(theme.inactive.into())),
     Span::styled("Enter", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Play FLAC  "),
+    Span::raw(": Play  "),
     Span::styled("s", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Download to PC  "),
+    Span::raw(": Save  "),
     Span::styled("e/E", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
     Span::raw(": Queue  "),
-    Span::styled("/", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Filter (blank=all)"),
-  ]))
-  .block(
+    Span::styled(blank_hint, Style::default().fg(theme.hint.into())),
+  ];
+  if app.is_loading {
+    header_spans.push(Span::styled(
+      "  ⟳ Searching...",
+      Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
+    ));
+  }
+
+  let header = Paragraph::new(Line::from(header_spans)).block(
     Block::default()
       .borders(Borders::ALL)
       .border_type(BorderType::Rounded)
       .border_style(Style::default().fg(st.accent))
-      .title(Span::styled(" Source: Subsonic (Mornye FLAC) ", Style::default().fg(st.accent).add_modifier(Modifier::BOLD))),
+      .title(Span::styled(
+        box_title,
+        Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+      )),
   );
   f.render_widget(header, header_area);
 
-  #[cfg(feature = "subsonic")]
-  let playing_uri = app
-    .subsonic_playback
-    .as_ref()
-    .and_then(|s| s.current())
-    .and_then(|t| t.uri.as_deref())
-    .map(str::to_string);
-  #[cfg(not(feature = "subsonic"))]
-  let playing_uri: Option<String> = None;
-
-  let items: Vec<String> = match &app.search_results().tracks {
-    Some(tracks) => tracks
-      .items
-      .iter()
-      .map(|track| {
-        let is_catalog = track
-          .uri
-          .as_deref()
-          .is_some_and(|u| u.starts_with("mornye:url:"));
-        let badge = if is_catalog {
-          "[MORNYE • Enter: Download & Play]"
-        } else {
-          "[FLAC] [Server]"
-        };
-        let marker = if playing_uri.as_deref().is_some_and(|u| track.uri.as_deref() == Some(u)) {
-          "▶ "
-        } else {
-          ""
-        };
-        let artists = if track.artists.is_empty() {
-          "Unknown Artist".to_string()
-        } else {
-          track.artists.join(", ")
-        };
-        let album_part = if track.album.is_empty() {
-          String::new()
-        } else {
-          format!("  ({})", track.album)
-        };
-        let dur_part = if track.duration_ms > 0 {
-          let secs = track.duration_ms / 1000;
-          format!("  [{}:{:02}]", secs / 60, secs % 60)
-        } else {
-          String::new()
-        };
-        format!("{badge} {marker}{} — {artists}{album_part}{dur_part}", track.display_name(app.strings()))
-      })
-      .collect(),
-    None => vec![],
+  let playing_uri: Option<String> = match source {
+    Source::Subsonic => {
+      #[cfg(feature = "subsonic")]
+      {
+        app
+          .subsonic_playback
+          .as_ref()
+          .and_then(|s| s.current())
+          .and_then(|t| t.uri.as_deref())
+          .map(str::to_string)
+      }
+      #[cfg(not(feature = "subsonic"))]
+      {
+        None
+      }
+    }
+    Source::Local => {
+      #[cfg(feature = "local-files")]
+      {
+        app
+          .local_playback
+          .as_ref()
+          .and_then(|l| l.queue.get(l.index).map(String::as_str))
+          .map(|u| u.to_string())
+      }
+      #[cfg(not(feature = "local-files"))]
+      {
+        None
+      }
+    }
+    _ => None,
   };
 
-  if items.is_empty() {
-    let msg = if app.is_loading {
-      "Searching Mornye / Subsonic catalog..."
+  let tracks = app
+    .search_results()
+    .tracks
+    .as_ref()
+    .map(|p| p.items.as_slice())
+    .unwrap_or(&[]);
+
+  let is_focused = app.get_current_route().active_block == ActiveBlock::SearchResultBlock;
+  let border_style = if is_focused {
+    Style::default().fg(theme.selected.into())
+  } else {
+    Style::default().fg(theme.inactive.into())
+  };
+
+  if tracks.is_empty() {
+    let query_str: String = app.view.input.iter().collect();
+    let empty_lines = if app.is_loading {
+      vec![
+        Line::from(""),
+        Line::from(Span::styled(
+          format!("    ⟳ Searching {}...", st.short_name),
+          Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
+        )),
+      ]
+    } else if query_str.trim().is_empty() {
+      let extra = if matches!(source, Source::Subsonic | Source::Local) {
+        " (or leave blank + Enter to list all)"
+      } else {
+        ""
+      };
+      vec![
+        Line::from(""),
+        Line::from(Span::styled(
+          format!("    Press '/' to search {} and hit Enter{extra}.", st.short_name),
+          Style::default().fg(theme.hint.into()),
+        )),
+      ]
     } else {
-      "Press '/' then Enter with a blank query to list your entire Mornye library, or type a title/artist."
+      vec![
+        Line::from(""),
+        Line::from(Span::styled(
+          format!(
+            "    No results found for \"{}\" in {}.",
+            query_str.trim(),
+            st.short_name
+          ),
+          Style::default().fg(theme.hint.into()),
+        )),
+      ]
     };
-    let empty = Paragraph::new(msg)
-      .style(Style::default().fg(theme.hint.into()))
+
+    let empty = Paragraph::new(empty_lines)
+      .style(theme.base_style())
       .block(
         Block::default()
           .borders(Borders::ALL)
           .border_type(BorderType::Rounded)
-          .border_style(get_color(
-            get_search_results_highlight_state(app, SearchResultBlock::SongSearch),
-            app.user_config.theme,
-          ))
-          .title(Span::styled(" FLAC Results ", Style::default().fg(theme.header.into()))),
+          .border_style(border_style)
+          .title(Span::styled(
+            if source == Source::Subsonic {
+              " FLAC Results "
+            } else {
+              " Results "
+            },
+            Style::default().fg(theme.header.into()),
+          )),
       );
     f.render_widget(empty, results_area);
     return;
   }
 
-  let title = format!(" FLAC Results ({}) ", items.len());
-  draw_selectable_list(
-    f,
-    app,
-    results_area,
-    &title,
-    &items,
-    get_search_results_highlight_state(app, SearchResultBlock::SongSearch),
-    app.view.search_selected_tracks_index,
-    &app.view.search_tracks_scroll_offset,
-  );
+  let selected_idx = app
+    .view
+    .search_selected_tracks_index
+    .unwrap_or(0)
+    .min(tracks.len().saturating_sub(1));
+  let inner_height = results_area.height.saturating_sub(2) as usize;
+  let mut scroll_offset = app.view.search_tracks_scroll_offset.get();
+  if selected_idx < scroll_offset {
+    scroll_offset = selected_idx;
+  } else if inner_height > 0 && selected_idx >= scroll_offset + inner_height {
+    scroll_offset = selected_idx.saturating_sub(inner_height) + 1;
+  }
+  app.view.search_tracks_scroll_offset.set(scroll_offset);
+
+  let mut rows = Vec::with_capacity(inner_height.min(tracks.len()));
+  for (idx, track) in tracks.iter().enumerate().skip(scroll_offset).take(inner_height) {
+    let is_selected = idx == selected_idx;
+    let is_playing = playing_uri
+      .as_deref()
+      .is_some_and(|u| track.uri.as_deref() == Some(u));
+
+    let mut row_spans = Vec::new();
+    if is_selected {
+      row_spans.push(Span::styled(
+        "▶ ",
+        Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD),
+      ));
+    } else if is_playing {
+      row_spans.push(Span::styled(
+        "♪ ",
+        Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+      ));
+    } else {
+      row_spans.push(Span::raw("  "));
+    }
+
+    match source {
+      Source::Subsonic => {
+        let is_catalog = track
+          .uri
+          .as_deref()
+          .is_some_and(|u| u.starts_with("mornye:url:"));
+        if is_catalog {
+          row_spans.push(Span::styled(
+            "[MORNYE • Enter: Download] ",
+            Style::default()
+              .fg(ratatui::style::Color::Rgb(255, 195, 70))
+              .add_modifier(Modifier::BOLD),
+          ));
+        } else {
+          row_spans.push(Span::styled(
+            "[FLAC] [Server] ",
+            Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+          ));
+        }
+      }
+      Source::Spotify => {
+        row_spans.push(Span::styled(
+          "[Spotify] ",
+          Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+        ));
+      }
+      Source::Local => {
+        row_spans.push(Span::styled(
+          "[Local] ",
+          Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+        ));
+      }
+      _ => {}
+    }
+
+    let title_style = if is_selected {
+      Style::default().fg(theme.text.into()).add_modifier(Modifier::BOLD)
+    } else {
+      Style::default().fg(theme.text.into())
+    };
+    row_spans.push(Span::styled(track.display_name(app.strings()), title_style));
+
+    let artists = if track.artists.is_empty() {
+      "Unknown Artist".to_string()
+    } else {
+      track.artists.join(", ")
+    };
+    let artist_style = if is_selected {
+      Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)
+    } else {
+      Style::default().fg(theme.hint.into())
+    };
+    row_spans.push(Span::styled(format!(" — {artists}"), artist_style));
+
+    if !track.album.is_empty() {
+      row_spans.push(Span::styled(
+        format!("  ({})", track.album),
+        Style::default().fg(theme.hint.into()),
+      ));
+    }
+    if track.duration_ms > 0 {
+      let secs = track.duration_ms / 1000;
+      row_spans.push(Span::styled(
+        format!("  [{}:{:02}]", secs / 60, secs % 60),
+        Style::default().fg(theme.inactive.into()),
+      ));
+    }
+    rows.push(Line::from(row_spans));
+  }
+
+  let results_title = if source == Source::Subsonic {
+    format!(" FLAC Results ({}) ", tracks.len())
+  } else {
+    format!(" {} Results ({}) ", st.short_name, tracks.len())
+  };
+  let results_widget = Paragraph::new(rows)
+    .style(theme.base_style())
+    .block(
+      Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border_style)
+        .title(Span::styled(results_title, Style::default().fg(theme.header.into()))),
+    );
+  f.render_widget(results_widget, results_area);
 }
 
 pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
@@ -657,12 +830,7 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
-  if app.active_source == crate::core::source::Source::Subsonic {
-    draw_subsonic_search_results(f, app, layout_chunk);
-    return;
-  }
-
-  // Draw real-time YouTube InnerTube search when active, loading, results exist, or YouTube source is active
+  // Draw real-time YouTube InnerTube search when YouTube is active or live results exist
   if app.active_source == crate::core::source::Source::YouTube
     || !app.live_search_items.is_empty()
     || app.live_search_loading
@@ -672,176 +840,8 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
-  let [song_artist_area, albums_playlist_area] =
-    layout_chunk.layout(&Layout::vertical([
-      Constraint::Percentage(50),
-      Constraint::Percentage(50),
-    ]));
-
-  {
-    let [songs_area, artists_area] = song_artist_area.layout(&Layout::horizontal([
-      Constraint::Percentage(50),
-      Constraint::Percentage(50),
-    ]));
-
-    let currently_playing_id = app
-      .current_playback_context
-      .clone()
-      .and_then(|context| {
-        context.item.and_then(|item| match item {
-          PlayableItem::Track(track) => track.id.map(|id| id.id().to_string()),
-          PlayableItem::Episode(episode) => Some(episode.id.id().to_string()),
-          _ => None,
-        })
-      })
-      .unwrap_or_default();
-
-    let songs = match &app.search_results().tracks {
-      Some(tracks) => tracks
-        .items
-        .iter()
-        .map(|item| {
-          let mut song_name = "[Spotify] ".to_string();
-          let id = item.id.clone().unwrap_or_default();
-          if currently_playing_id == id {
-            song_name += "▶ "
-          }
-          if app.liked_song_ids_set().contains(&id) {
-            song_name += &app.user_config.padded_liked_icon();
-          }
-
-          song_name += item.display_name(app.strings());
-          song_name += &format!(" - {}", item.artists.join(", "));
-          song_name
-        })
-        .collect(),
-      None => vec![],
-    };
-
-    draw_selectable_list(
-      f,
-      app,
-      songs_area,
-      app.strings().screens.songs,
-      &songs,
-      get_search_results_highlight_state(app, SearchResultBlock::SongSearch),
-      app.view.search_selected_tracks_index,
-      &app.view.search_tracks_scroll_offset,
-    );
-
-    let artists = match &app.search_results().artists {
-      Some(artists) => artists
-        .items
-        .iter()
-        .map(|item| {
-          let mut artist = String::new();
-          if let Some(ref id) = item.id {
-            if app.followed_artist_ids_set().contains(id.as_str()) {
-              artist.push_str(&app.user_config.padded_liked_icon());
-            }
-          }
-          artist.push_str(&item.name);
-          artist
-        })
-        .collect(),
-      None => vec![],
-    };
-
-    draw_selectable_list(
-      f,
-      app,
-      artists_area,
-      app.strings().screens.artists,
-      &artists,
-      get_search_results_highlight_state(app, SearchResultBlock::ArtistSearch),
-      app.view.search_selected_artists_index,
-      &app.view.search_artists_scroll_offset,
-    );
-  }
-
-  {
-    let [albums_area, playlist_area] = albums_playlist_area.layout(&Layout::horizontal([
-      Constraint::Percentage(50),
-      Constraint::Percentage(50),
-    ]));
-
-    let albums = match &app.search_results().albums {
-      Some(albums) => albums
-        .items
-        .iter()
-        .map(|item| {
-          let mut album_artist = String::new();
-          if let Some(ref id) = item.id {
-            if app.saved_album_ids_set().contains(id.as_str()) {
-              album_artist.push_str(&app.user_config.padded_liked_icon());
-            }
-          }
-          album_artist.push_str(&format!(
-            "{} - {} ({})",
-            item.name,
-            join_artist_names(&item.artists),
-            app.strings().screens.album_type(item.album_type.as_deref())
-          ));
-          album_artist
-        })
-        .collect(),
-      None => vec![],
-    };
-
-    draw_selectable_list(
-      f,
-      app,
-      albums_area,
-      app.strings().screens.albums,
-      &albums,
-      get_search_results_highlight_state(app, SearchResultBlock::AlbumSearch),
-      app.view.search_selected_album_index,
-      &app.view.search_albums_scroll_offset,
-    );
-
-    let playlists = match &app.search_results().playlists {
-      Some(playlists) => playlists
-        .items
-        .iter()
-        .map(|item| item.name.to_owned())
-        .collect::<Vec<String>>(),
-      None => vec![],
-    };
-
-    if playlists.is_empty() {
-      let warning_text = app.strings().screens.spotify_playlist_warning;
-      let warning_paragraph = Paragraph::new(warning_text)
-        .wrap(Wrap { trim: true })
-        .style(Style::default().fg(app.user_config.theme.hint.into()))
-        .block(
-          Block::default()
-            .title(Span::styled(
-              app.strings().screens.playlists,
-              get_color(
-                get_search_results_highlight_state(app, SearchResultBlock::PlaylistSearch),
-                app.user_config.theme,
-              ),
-            ))
-            .borders(Borders::ALL)
-            .border_style(get_color(
-              get_search_results_highlight_state(app, SearchResultBlock::PlaylistSearch),
-              app.user_config.theme,
-            )),
-        );
-      f.render_widget(warning_paragraph, playlist_area);
-    } else {
-      draw_selectable_list(
-        f,
-        app,
-        playlist_area,
-        app.strings().screens.playlists,
-        &playlists,
-        get_search_results_highlight_state(app, SearchResultBlock::PlaylistSearch),
-        app.view.search_selected_playlists_index,
-        &app.view.search_playlists_scroll_offset,
-      );
-    }
-  }
+  // Unified single-panel search layout for Subsonic/Mornye, Spotify, and Local PC
+  draw_unified_source_search(f, app, layout_chunk);
 }
 
 #[cfg(test)]
@@ -928,66 +928,44 @@ mod tests {
     );
   }
 
-  /// The Spotify layout renders the active music search blocks (Songs, Artists, Albums, Playlists).
+  /// Spotify uses the unified single-panel search layout matching YouTube and Mornye.
   #[test]
-  fn spotify_results_render_four_blocks() {
-    let mut app = App::default();
-    app.active_source = crate::core::source::Source::Spotify;
-    let content = rendered(&app, Rect::new(0, 0, 90, 30));
-    for spotify_panel in ["Songs", "Artists", "Albums", "Playlists"] {
-      assert!(
-        content.contains(spotify_panel),
-        "{spotify_panel} panel should render under Spotify: {content}"
-      );
-    }
-    assert!(
-      !content.contains("Podcasts"),
-      "Podcasts panel must be removed from search: {content}"
-    );
-  }
-
-  #[test]
-  fn search_album_types_translate_without_changing_album_titles() {
-    use crate::core::i18n::Language;
-    use crate::core::plugin_api::AlbumInfo;
-    use unicode_width::UnicodeWidthStr;
+  fn spotify_results_render_unified_panel() {
     let mut app = App::default();
     app.active_source = crate::core::source::Source::Spotify;
     app.set_search_results(crate::core::app::SearchResult {
-      albums: Some(crate::core::pagination::Paged {
-        items: vec![AlbumInfo {
-          name: "single {title}".into(),
-          album_type: Some("single".into()),
-          ..Default::default()
+      tracks: Some(Paged {
+        items: vec![TrackInfo {
+          uri: Some("spotify:track:1".into()),
+          name: "Espresso".into(),
+          artists: vec!["Sabrina Carpenter".into()],
+          album: "Short n' Sweet".into(),
+          duration_ms: 175_000,
+          id: Some("1".into()),
+          album_id: None,
+          artist_refs: vec![],
+          is_playable: true,
+          is_local: false,
+          track_number: 1,
+          explicit: false,
+          image_url: None,
+          release_date: None,
+          generated_name: None,
         }],
+        limit: 1,
         total: 1,
-        ..Default::default()
+        offset: 0,
+        next: None,
+        previous: None,
       }),
       ..Default::default()
     });
-    for language in [Language::En, Language::ZhHans, Language::ZhHant] {
-      app.user_config.behavior.language = language;
-      app.refresh_language();
-      let mut terminal = Terminal::new(TestBackend::new(180, 40)).unwrap();
-      terminal
-        .draw(|frame| draw_search_results(frame, &app, frame.area()))
-        .unwrap();
-      let buffer = terminal.backend().buffer();
-      let mut text = String::new();
-      for y in 0..40 {
-        let mut x = 0;
-        while x < 180 {
-          let symbol = buffer[(x, y)].symbol();
-          text.push_str(symbol);
-          x += symbol.width().max(1) as u16;
-        }
-      }
-      assert!(text.contains("single {title}"), "{text}");
-      assert!(
-        text.contains(&format!("({})", app.strings().screens.album_type_single)),
-        "{text}"
-      );
-    }
+    let content = rendered(&app, Rect::new(0, 0, 120, 30));
+    assert!(content.contains("Spotify Search"), "header: {content}");
+    assert!(content.contains("[Spotify]"), "badge: {content}");
+    assert!(content.contains("Espresso"), "title: {content}");
+    assert!(content.contains("Sabrina Carpenter"), "artist: {content}");
+    assert!(!content.contains("Podcasts"), "no legacy Podcasts panel: {content}");
   }
 
   fn rendered_input(app: &App, area: Rect) -> String {
