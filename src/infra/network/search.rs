@@ -51,6 +51,63 @@ pub trait SearchNetwork {
   async fn search_tracks_for_playlist(&mut self, search_term: String);
 }
 
+async fn search_spotify_fallback(query: &str) -> Option<crate::core::app::SearchResult> {
+  #[cfg(test)]
+  {
+    let _ = query;
+    return None;
+  }
+  #[cfg(not(test))]
+  {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+      return None;
+    }
+    let reg = crate::config::providers::ProviderRegistry::load_or_create_default().ok()?;
+    let p = reg.audio_providers.into_iter().find(|p| p.enabled && p.provider_type == "mornye-rest-api")?;
+    let env_name = p.token_env.as_deref().unwrap_or("ECHOVENA_MORNYE_TOKEN");
+    let tok = std::env::var(env_name).ok();
+    let client = crate::sources::lossless_relay::mornye_client::MornyeClient::connect(&p.candidate_urls(), tok).await.ok()?;
+    let items = client.search_catalog_tracks(trimmed, 20).await.ok()?;
+    if items.is_empty() {
+      return None;
+    }
+    let tracks: Vec<TrackInfo> = items.into_iter().map(|t| {
+      let artists = t.artists.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+      TrackInfo {
+        generated_name: None,
+        uri: Some(format!("spotify:track:{}", t.id)),
+        name: t.title,
+        artists,
+        album: t.album,
+        duration_ms: t.duration_ms,
+        id: Some(t.id),
+        album_id: None,
+        artist_refs: Vec::new(),
+        is_playable: true,
+        is_local: false,
+        track_number: t.track_number,
+        explicit: t.is_explicit,
+        image_url: t.cover_url,
+        release_date: (!t.release_date.is_empty()).then_some(t.release_date),
+      }
+    }).collect();
+    let count = tracks.len() as u32;
+    Some(crate::core::app::SearchResult {
+      tracks: Some(crate::core::pagination::Paged {
+        items: tracks,
+        limit: count,
+        total: count,
+        offset: 0,
+        next: None,
+        previous: None,
+      }),
+      query: Some(query.to_string()),
+      ..Default::default()
+    })
+  }
+}
+
 impl SearchNetwork for Network {
   async fn get_search_results(&mut self, search_term: String, country: Option<Country>) {
     // Don't pass market to search - when market is specified, Spotify doesn't return
@@ -89,6 +146,12 @@ impl SearchNetwork for Network {
     let track_result = match track_search {
       Ok(res) => Some(res.tracks),
       Err(e) => {
+        if let Some(fallback) = search_spotify_fallback(&search_term).await {
+          let mut app = self.app.lock().await;
+          app.set_search_results(fallback);
+          app.plugin_data_generations.bump(crate::core::app::PluginDataKind::Search);
+          return;
+        }
         self.handle_error(anyhow!(e)).await;
         return;
       }

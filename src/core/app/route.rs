@@ -327,6 +327,12 @@ impl App {
     self.dispatch(IoEvent::GetSubsonicPlaylists);
   }
 
+  /// Store the latest background playlist sync summary without writing pp.view outside core/app or 	ui.
+  pub(crate) fn set_playlist_sync_summary(&mut self, summary: String) {
+    self.view.last_playlist_sync_summary = Some(summary);
+    self.display_revisions.bump(DisplayDomain::PlaylistSync);
+  }
+
   // The navigation_stack actually only controls the large block to the right of `library` and
   // `playlists`
   pub fn push_navigation_stack(&mut self, next_route_id: RouteId, next_active_block: ActiveBlock) {

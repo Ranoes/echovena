@@ -210,8 +210,8 @@ impl SyncWorker {
                         "Sync complete: No remote Spotify or YouTube credentials configured".to_string()
                     };
                     guard.bump_display(crate::core::app::DisplayDomain::Library);
-                    guard.bump_display(crate::core::app::DisplayDomain::PlaylistSync);
-                    guard.set_status_message(msg, 5);
+                    guard.set_playlist_sync_summary(msg.clone());
+                    guard.set_status_message(msg, 6);
                 }
                 Err(e) => {
                     let mut guard = app.lock().await;

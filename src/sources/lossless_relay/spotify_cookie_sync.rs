@@ -348,6 +348,39 @@ impl SpotifyBearerSync {
     }
 }
 
+async fn get_with_retry_after(
+    client: &reqwest::Client,
+    url: &str,
+    access_token: &str,
+    label: &str,
+) -> Result<reqwest::Response> {
+    for attempt in 0..3 {
+        let resp = client
+            .get(url)
+            .headers(SpotifyCookieSync::auth_headers(access_token))
+            .send()
+            .await
+            .with_context(|| format!("failed querying {label} endpoint"))?;
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let retry_secs = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(5);
+            if attempt < 2 && retry_secs <= 5 {
+                tokio::time::sleep(std::time::Duration::from_secs(retry_secs.max(1))).await;
+                continue;
+            }
+            return Err(anyhow!(
+                "spotify {label} returned HTTP 429 Too Many Requests (retry in {retry_secs}s)"
+            ));
+        }
+        return Ok(resp);
+    }
+    Err(anyhow!("spotify {label} returned HTTP 429 Too Many Requests"))
+}
+
 async fn fetch_liked_songs_with_token(
     client: &reqwest::Client,
     access_token: &str,
@@ -359,12 +392,7 @@ async fn fetch_liked_songs_with_token(
 
     let total = loop {
         let url = format!("{}/me/tracks?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
-        let resp = client
-            .get(&url)
-            .headers(SpotifyCookieSync::auth_headers(access_token))
-            .send()
-            .await
-            .context("failed querying /me/tracks endpoint")?;
+        let resp = get_with_retry_after(client, &url, access_token, "/me/tracks").await?;
 
         if !resp.status().is_success() {
             return Err(anyhow!("spotify /me/tracks returned HTTP {}", resp.status()));
@@ -431,12 +459,7 @@ async fn fetch_user_playlists_with_token(
 
     loop {
         let url = format!("{}/me/playlists?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
-        let resp = client
-            .get(&url)
-            .headers(SpotifyCookieSync::auth_headers(access_token))
-            .send()
-            .await
-            .context("failed querying /me/playlists endpoint")?;
+        let resp = get_with_retry_after(client, &url, access_token, "/me/playlists").await?;
 
         if !resp.status().is_success() {
             return Err(anyhow!("spotify /me/playlists returned HTTP {}", resp.status()));
@@ -492,12 +515,7 @@ async fn fetch_playlist_tracks_with_token(
             "{}/playlists/{}/tracks?limit={}&offset={}",
             SPOTIFY_API_BASE, clean_id, limit, offset
         );
-        let resp = client
-            .get(&url)
-            .headers(SpotifyCookieSync::auth_headers(access_token))
-            .send()
-            .await
-            .context("failed querying /playlists/{id}/tracks endpoint")?;
+        let resp = get_with_retry_after(client, &url, access_token, "/playlists/tracks").await?;
 
         if !resp.status().is_success() {
             return Err(anyhow!(

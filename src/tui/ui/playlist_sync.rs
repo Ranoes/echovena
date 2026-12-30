@@ -16,7 +16,7 @@ pub fn draw_playlist_sync(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     current_route.hovered_block == ActiveBlock::PlaylistSync,
   );
   let [settings_area, playlists_area, help_area] = layout_chunk.layout(&Layout::vertical([
-    Constraint::Length(9),
+    Constraint::Length(10),
     Constraint::Min(6),
     Constraint::Length(1),
   ]));
@@ -105,13 +105,24 @@ fn draw_sync_settings(f: &mut Frame<'_>, app: &App, area: Rect, highlight_state:
     ]
   };
 
-  let content = vec![
+  let mut content = vec![
     Line::from(""),
     Line::from(oauth_spans),
     Line::from(spotify_spans),
     Line::from(youtube_spans),
     Line::from(sync_status_spans),
   ];
+  if let Some(ref summary) = app.view.last_playlist_sync_summary {
+    let color = if summary.contains("429") || summary.contains("warning") || summary.contains("error") {
+      theme.error_text
+    } else {
+      theme.hint
+    };
+    content.push(Line::from(vec![
+      Span::styled("  ℹ Last Sync:     ", Style::default().fg(theme.inactive.into())),
+      Span::styled(summary.as_str(), Style::default().fg(color.into())),
+    ]));
+  }
 
   let block = Block::default()
     .borders(Borders::ALL)
