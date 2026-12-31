@@ -46,26 +46,71 @@ pub fn parse_ttml_timestamp(s: &str) -> i64 {
     }
 }
 
-/// Parses Apple Music TTML XML lyrics into unified KaraokeTimeline
+/// Extracts an XML attribute value (supports double or single quotes) regardless of order.
+fn extract_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let double_pat = format!(r#"{name}=""#);
+    if let Some(pos) = attrs.find(&double_pat) {
+        let rest = &attrs[pos + double_pat.len()..];
+        let end = rest.find('"')?;
+        return Some(&rest[..end]);
+    }
+    let single_pat = format!(r#"{name}='"#);
+    if let Some(pos) = attrs.find(&single_pat) {
+        let rest = &attrs[pos + single_pat.len()..];
+        let end = rest.find('\'')?;
+        return Some(&rest[..end]);
+    }
+    None
+}
+
+/// Returns true when a space should be inserted between two adjacent TTML word spans
+/// that had no whitespace between them (common in AMLL English/Latin TTML files).
+pub(crate) fn needs_inter_span_space(prev_text: &str, next_text: &str) -> bool {
+    let Some(prev_last) = prev_text.chars().last() else {
+        return false;
+    };
+    let Some(next_first) = next_text.chars().next() else {
+        return false;
+    };
+    if prev_last.is_whitespace() || next_first.is_whitespace() {
+        return false;
+    }
+    if matches!(next_first, '\'' | '\u{2019}' | ',' | '.' | '!' | '?' | ';' | ':' | ')' | ']' | '-') {
+        return false;
+    }
+    prev_last.is_ascii_alphanumeric() && next_first.is_ascii_alphanumeric()
+}
+
+/// Parses Apple Music & AMLL TTML XML lyrics into unified KaraokeTimeline.
+/// Supports out-of-order attributes, `ttm:role="x-translation"`, `ttm:role="x-roman"`,
+/// nested `ttm:role="x-bg"` background spans, and inter-span whitespace preservation.
 pub fn parse_apple_music_ttml(xml: &str, provider_name: &str) -> Result<KaraokeTimeline> {
-    let p_regex = Regex::new(
-        r#"(?s)<p\s+[^>]*begin="([^"]+)"\s+[^>]*end="([^"]+)"([^>]*)>(.*?)</p>"#,
-    )
-    .map_err(|e| anyhow!("regex error: {}", e))?;
+    let p_regex = Regex::new(r#"(?s)<p\s+([^>]*)>(.*?)</p>"#)
+        .map_err(|e| anyhow!("regex error: {}", e))?;
 
-    let span_regex = Regex::new(
-        r#"(?s)<span\s+[^>]*begin="([^"]+)"\s+[^>]*end="([^"]+)"[^>]*>(.*?)</span>"#,
-    )
-    .map_err(|e| anyhow!("regex error: {}", e))?;
+    let span_regex = Regex::new(r#"(?s)<span\s+([^>]*)>(.*?)</span>"#)
+        .map_err(|e| anyhow!("regex error: {}", e))?;
 
-    let mut lines = Vec::new();
     let tag_regex = Regex::new(r"<[^>]*>").unwrap();
+    let bg_wrapper_re = Regex::new(r#"(?s)<span\s+[^>]*ttm:role="x-bg"[^>]*>(.*?)</span>"#).ok();
+    let meta_span_re = Regex::new(
+        r#"(?s)<span\s+[^>]*ttm:role="(?:x-translation|x-roman)"[^>]*>.*?</span>"#,
+    )
+    .unwrap();
+    let mut lines = Vec::new();
 
     for p_cap in p_regex.captures_iter(xml) {
-        let p_begin = parse_ttml_timestamp(&p_cap[1]);
-        let p_end = parse_ttml_timestamp(&p_cap[2]);
-        let p_attrs = &p_cap[3];
-        let p_content = &p_cap[4];
+        let p_attrs = &p_cap[1];
+        let p_content = &p_cap[2];
+
+        let (Some(begin_str), Some(end_str)) =
+            (extract_attr(p_attrs, "begin"), extract_attr(p_attrs, "end"))
+        else {
+            continue;
+        };
+
+        let p_begin = parse_ttml_timestamp(begin_str);
+        let p_end = parse_ttml_timestamp(end_str);
 
         let vocal_role = if p_attrs.contains(r#"ttm:agent="v2""#) {
             VocalRole::Lead2
@@ -75,22 +120,83 @@ pub fn parse_apple_music_ttml(xml: &str, provider_name: &str) -> Result<KaraokeT
             VocalRole::Lead1
         };
 
-        let mut words = Vec::new();
+        let mut words: Vec<KaraokeWord> = Vec::new();
         let mut line_text = String::new();
+        let mut translation: Option<String> = None;
+        let mut romanization: Option<String> = None;
+        let mut last_match_end: Option<usize> = None;
 
-        for span_cap in span_regex.captures_iter(p_content) {
-            let s_begin = parse_ttml_timestamp(&span_cap[1]);
-            let s_end = parse_ttml_timestamp(&span_cap[2]);
-            let s_text = decode_html_entities(&span_cap[3]);
+        // First collect nested timed spans inside any x-bg wrapper by stripping wrapper tags
+        // while keeping x-translation / x-roman spans intact for separate extraction.
+        let cleaned_content = bg_wrapper_re
+            .as_ref()
+            .map(|re| re.replace_all(p_content, "$1").into_owned())
+            .unwrap_or_else(|| p_content.to_string());
 
-            line_text.push_str(&s_text);
-            words.push(KaraokeWord::new(&s_text, s_begin, s_end));
+        for m in span_regex.captures_iter(&cleaned_content) {
+            let full_match = m.get(0).unwrap();
+            let s_attrs = &m[1];
+            let s_raw_inner = &m[2];
+
+            // Separate non-sung metadata spans
+            if let Some(role) = extract_attr(s_attrs, "ttm:role") {
+                if role == "x-translation" {
+                    let t = decode_html_entities(&tag_regex.replace_all(s_raw_inner, ""))
+                        .trim()
+                        .to_string();
+                    if !t.is_empty() && translation.is_none() {
+                        translation = Some(t);
+                    }
+                    continue;
+                }
+                if role == "x-roman" {
+                    let r = decode_html_entities(&tag_regex.replace_all(s_raw_inner, ""))
+                        .trim()
+                        .to_string();
+                    if !r.is_empty() && romanization.is_none() {
+                        romanization = Some(r);
+                    }
+                    continue;
+                }
+            }
+
+            let (Some(sb), Some(se)) =
+                (extract_attr(s_attrs, "begin"), extract_attr(s_attrs, "end"))
+            else {
+                continue;
+            };
+
+            let s_begin = parse_ttml_timestamp(sb);
+            let s_end = parse_ttml_timestamp(se);
+            let raw_text = decode_html_entities(&tag_regex.replace_all(s_raw_inner, ""));
+
+            // Check raw gap between previous span and this span for explicit XML whitespace
+            let had_xml_space = last_match_end
+                .and_then(|prev_end| cleaned_content.get(prev_end..full_match.start()))
+                .is_some_and(|gap| gap.chars().any(char::is_whitespace));
+
+            if let Some(prev_word) = words.last_mut() {
+                if (had_xml_space && !prev_word.text.ends_with(char::is_whitespace) && !raw_text.starts_with(char::is_whitespace))
+                    || needs_inter_span_space(&prev_word.text, &raw_text)
+                {
+                    prev_word.text.push(' ');
+                    line_text.push(' ');
+                }
+            }
+
+            line_text.push_str(&raw_text);
+            words.push(KaraokeWord::new(&raw_text, s_begin, s_end));
+            last_match_end = Some(full_match.end());
         }
 
-        // If no spans, strip inner xml tags and use full line text
+        // If no timed spans, strip inner metadata spans and use full line text
         if words.is_empty() {
-            line_text = tag_regex.replace_all(p_content, "").trim().to_string();
+            let stripped = meta_span_re.replace_all(&cleaned_content, "");
+            line_text = tag_regex.replace_all(&stripped, "").trim().to_string();
             line_text = decode_html_entities(&line_text);
+            if line_text.is_empty() {
+                continue;
+            }
             words.push(KaraokeWord::new(&line_text, p_begin, p_end));
         }
 
@@ -100,8 +206,8 @@ pub fn parse_apple_music_ttml(xml: &str, provider_name: &str) -> Result<KaraokeT
             end_time_ms: p_end,
             words,
             vocal_role,
-            romanization: None,
-            translation: None,
+            romanization,
+            translation,
         });
     }
 
@@ -270,5 +376,27 @@ mod tests {
         assert_eq!(timeline.lines[0].words.len(), 3);
         assert_eq!(timeline.lines[0].words[0].start_time_ms, 12_340);
         assert_eq!(timeline.lines[0].words[1].start_time_ms, 12_840);
+    }
+
+    #[test]
+    fn test_parse_amll_ttml_translation_roman_and_contractions() {
+        let amll_sample = r#"
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+          <body>
+            <div>
+              <p itunes:key="L1" end="00:03.546" begin="00:00.820" ttm:agent="v1"><span begin="00:00.820" end="00:00.914">Couldn</span><span begin="00:00.914" end="00:00.929">'</span><span begin="00:00.929" end="00:00.945">t</span><span begin="00:01.002" end="00:01.237">beat</span><span begin="00:01.274" end="00:01.387">her</span><span ttm:role="x-roman">kudnt bit her</span><span ttm:role="x-translation" xml:lang="zh-CN">无法胜过她</span></p>
+            </div>
+          </body>
+        </tt>
+        "#;
+
+        let timeline = parse_apple_music_ttml(amll_sample, "amll_ttml").unwrap();
+        assert_eq!(timeline.sync_type, SyncType::Syllable);
+        assert_eq!(timeline.lines.len(), 1);
+        let line = &timeline.lines[0];
+        assert_eq!(line.text, "Couldn't beat her");
+        assert_eq!(line.words.len(), 5);
+        assert_eq!(line.romanization.as_deref(), Some("kudnt bit her"));
+        assert_eq!(line.translation.as_deref(), Some("无法胜过她"));
     }
 }

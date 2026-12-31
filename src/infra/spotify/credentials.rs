@@ -25,6 +25,20 @@ pub(crate) const STREAMING_SCOPES: [&str; 10] = [
 /// allows its device login, and its tokens reach the internal API.
 pub(crate) const SPOTIFY_PLAYER_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 
+/// Resolves the Spotify OAuth client id, allowing users to supply their own
+/// Developer App id via `ECHOVENA_SPOTIFY_CLIENT_ID` or `SPOTIFY_CLIENT_ID`.
+pub(crate) fn spotify_client_id() -> String {
+  for var in ["ECHOVENA_SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_ID"] {
+    if let Ok(value) = std::env::var(var) {
+      let trimmed = value.trim();
+      if !trimmed.is_empty() {
+        return trimmed.to_string();
+      }
+    }
+  }
+  SPOTIFY_PLAYER_CLIENT_ID.to_string()
+}
+
 /// A login that waits for the user to approve it at [`Self::url`].
 pub struct PendingLogin {
   client: DeviceAuthClient,
@@ -91,7 +105,8 @@ pub async fn refresh_saved_spotify_oauth() -> Result<Option<String>> {
   if stored.refresh_token.is_empty() {
     return Ok(None);
   }
-  let client = DeviceAuthClientBuilder::new(SPOTIFY_PLAYER_CLIENT_ID, STREAMING_SCOPES.to_vec())
+  let client_id = spotify_client_id();
+  let client = DeviceAuthClientBuilder::new(&client_id, STREAMING_SCOPES.to_vec())
     .build()
     .map_err(|e| anyhow!("Spotify OAuth refresh unavailable: {e}"))?;
   let refreshed = client
@@ -104,7 +119,8 @@ pub async fn refresh_saved_spotify_oauth() -> Result<Option<String>> {
 
 /// Asks Spotify for a pairing code. Nothing listens on a port.
 pub async fn begin_login() -> Result<PendingLogin> {
-  let client = DeviceAuthClientBuilder::new(SPOTIFY_PLAYER_CLIENT_ID, STREAMING_SCOPES.to_vec())
+  let client_id = spotify_client_id();
+  let client = DeviceAuthClientBuilder::new(&client_id, STREAMING_SCOPES.to_vec())
     .build()
     .map_err(|e| anyhow!("Spotify login is unavailable: {e}"))?;
   let authorization = client

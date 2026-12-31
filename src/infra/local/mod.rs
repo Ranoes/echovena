@@ -432,6 +432,9 @@ fn track_info_from_path(path: &Path) -> TrackInfo {
   // Prefer the primary tag; fall back to any tag.
   let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
 
+  let fallback_track_number =
+    crate::sources::lossless_relay::archiver::parse_leading_track_number(&fallback_name)
+      .unwrap_or(0);
   let (name, artist_name, album, track_number, release_date) = if let Some(t) = tag {
     let name = t
       .title()
@@ -442,7 +445,10 @@ fn track_info_from_path(path: &Path) -> TrackInfo {
       .unwrap_or(fallback_name);
     let artist = t.artist().map(|s| s.to_string()).unwrap_or_default();
     let album = t.album().map(|s| s.to_string()).unwrap_or_default();
-    let track_number = t.track().unwrap_or(0);
+    let track_number = match t.track().unwrap_or(0) {
+      0 => fallback_track_number,
+      n => n,
+    };
     // The recording date or year tag; only the year is kept.
     let release_date = t
       .date()
@@ -450,7 +456,13 @@ fn track_info_from_path(path: &Path) -> TrackInfo {
       .map(|date| format!("{:04}", date.year));
     (name, artist, album, track_number, release_date)
   } else {
-    (fallback_name, String::new(), String::new(), 0, None)
+    (
+      fallback_name,
+      String::new(),
+      String::new(),
+      fallback_track_number,
+      None,
+    )
   };
 
   // Split the combined artist string on common separators to produce a list.

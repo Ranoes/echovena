@@ -128,18 +128,29 @@ impl App {
       .nth(index)
   }
 
+  pub fn set_discover_tracks(
+    &mut self,
+    tracks_by_uri: std::collections::HashMap<String, Vec<TrackInfo>>,
+  ) {
+    self.discover_tracks = tracks_by_uri;
+  }
+
+  pub fn discover_tracks_for(&self, uri: &str) -> Option<&[TrackInfo]> {
+    self.discover_tracks.get(uri).map(Vec::as_slice)
+  }
+
   /// Bump Discover when anything its view reads changed.
   pub(super) fn note_discover_changes(&mut self) {
     let view = &self.discover_view;
     if view.loading == self.discover_loading
-      && view.available == self.spotify_connected
+      && view.available
       && view.shelves == self.discover_shelves
     {
       return;
     }
     self.discover_view = DiscoverView {
       loading: self.discover_loading,
-      available: self.spotify_connected,
+      available: true,
       shelves: self.discover_shelves.clone(),
     };
     self.display_revisions.bump(DisplayDomain::Discover);

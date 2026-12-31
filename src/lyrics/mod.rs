@@ -4,6 +4,7 @@ pub mod netease_yrc;
 pub mod paxsenix_ttml;
 pub mod romanize;
 pub mod spotify_lyrics;
+pub mod ttml_sources;
 
 use serde::{Deserialize, Serialize};
 
@@ -70,17 +71,23 @@ impl KaraokeAlignment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LyricProviderChoice {
     #[default]
-    Auto,      // Waterfall priority
-    Lrclib,    // LRCLIB (.elrc)
-    Paxsenix,  // Apple Music TTML / Musixmatch RichSync
-    Spotify,   // Spotify Color Lyrics
-    Netease,   // NetEase (.yrc)
+    Auto,        // Waterfall priority: TTML -> Sync -> Static
+    Lastwave,    // clashgram.org (Lastwave Lyrics API)
+    AmllTtml,    // amll-dev/amll-ttml-db
+    SpicyLyrics, // api.spicylyrics.org
+    Lrclib,      // LRCLIB (.elrc / .lrc / static)
+    Paxsenix,    // Apple Music TTML / Musixmatch RichSync
+    Spotify,     // Spotify Color Lyrics
+    Netease,     // NetEase (.yrc)
 }
 
 impl LyricProviderChoice {
     pub fn cycle(self) -> Self {
         match self {
-            Self::Auto => Self::Lrclib,
+            Self::Auto => Self::Lastwave,
+            Self::Lastwave => Self::AmllTtml,
+            Self::AmllTtml => Self::SpicyLyrics,
+            Self::SpicyLyrics => Self::Lrclib,
             Self::Lrclib => Self::Paxsenix,
             Self::Paxsenix => Self::Spotify,
             Self::Spotify => Self::Netease,
@@ -90,20 +97,42 @@ impl LyricProviderChoice {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Auto => "Auto (Waterfall)",
-            Self::Lrclib => "LRCLIB (.elrc)",
-            Self::Paxsenix => "Paxsenix (Apple Music/Musixmatch)",
-            Self::Spotify => "Spotify Color Lyrics",
-            Self::Netease => "NetEase (.yrc)",
+            Self::Auto => "Auto",
+            Self::Lastwave => "Lastwave",
+            Self::AmllTtml => "AMLL TTML",
+            Self::SpicyLyrics => "Spicy Lyrics",
+            Self::Lrclib => "LRCLIB",
+            Self::Paxsenix => "Paxsenix",
+            Self::Spotify => "Spotify",
+            Self::Netease => "NetEase",
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SyncType {
-    Syllable, // Word-by-word / Syllable-synced (Karaoke)
+    Syllable, // Word-by-word / Syllable-synced (TTML / Karaoke)
     Line,     // Line-synced
-    Unsynced,
+    Unsynced, // Static plain lyrics
+}
+
+impl SyncType {
+    /// Hierarchy rank: TTML/Syllable (3) > Sync/Line (2) > Static/Unsynced (1).
+    pub fn rank(&self) -> u8 {
+        match self {
+            Self::Syllable => 3,
+            Self::Line => 2,
+            Self::Unsynced => 1,
+        }
+    }
+
+    pub fn tier_label(&self) -> &'static str {
+        match self {
+            Self::Syllable => "TTML",
+            Self::Line => "Sync",
+            Self::Unsynced => "Static",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -297,11 +326,57 @@ impl LyricWaterfall {
         album: Option<&str>,
         duration_ms: i64,
     ) -> anyhow::Result<KaraokeTimeline> {
-        // 1. Check local SQLite lyrics_cache
+        // 1. Check local SQLite lyrics_cache (return immediately only if already TTML/Syllable)
+        let mut fallback_timeline: Option<KaraokeTimeline> = None;
         if let Ok(Some(cached)) = db.get_lyrics(source_track_id) {
             if let Ok(mut timeline) = serde_json::from_str::<KaraokeTimeline>(&cached.timeline_json) {
                 timeline.ensure_romanization();
-                return Ok(timeline);
+                if timeline.sync_type == SyncType::Syllable {
+                    return Ok(timeline);
+                }
+                fallback_timeline = Some(timeline);
+            }
+        }
+
+        let spotify_id = source_track_id.strip_prefix("spotify:track:");
+        #[cfg(feature = "youtube")]
+        let youtube_id = crate::infra::youtube::extract_youtube_video_id(source_track_id);
+        #[cfg(not(feature = "youtube"))]
+        let youtube_id: Option<String> = None;
+        let dur_sec = (duration_ms > 0).then_some(duration_ms / 1000);
+
+        // 2. Try Lastwave (clashgram.org), AMLL TTML DB, and Spicy Lyrics for Tier 1 TTML lyrics
+        let lastwave = ttml_sources::LastwaveLyricsClient::default();
+        if let Ok(tl) = lastwave
+            .fetch_lyrics(clean_title, artist, dur_sec, isrc, spotify_id, youtube_id.as_deref())
+            .await
+        {
+            if tl.sync_type == SyncType::Syllable {
+                self.cache_timeline(db, source_track_id, isrc, &tl).ok();
+                return Ok(tl);
+            }
+            if tl.sync_type.rank() > fallback_timeline.as_ref().map(|t| t.sync_type.rank()).unwrap_or(0) {
+                self.cache_timeline(db, source_track_id, isrc, &tl).ok();
+                fallback_timeline = Some(tl);
+            }
+        }
+
+        let amll = ttml_sources::AmllTtmlClient::default();
+        if let Ok(tl) = amll.fetch_ttml(clean_title, artist, isrc, spotify_id).await {
+            self.cache_timeline(db, source_track_id, isrc, &tl).ok();
+            return Ok(tl);
+        }
+
+        let spicy = ttml_sources::SpicyLyricsClient::default();
+        if spicy.has_key() {
+            if let Ok(tl) = spicy.fetch_lyrics(spotify_id, isrc).await {
+                if tl.sync_type.rank() > fallback_timeline.as_ref().map(|t| t.sync_type.rank()).unwrap_or(0) {
+                    self.cache_timeline(db, source_track_id, isrc, &tl).ok();
+                    return Ok(tl);
+                }
+                if fallback_timeline.is_none() {
+                    fallback_timeline = Some(tl);
+                }
             }
         }
 
@@ -313,7 +388,7 @@ impl LyricWaterfall {
                 continue;
             }
 
-            match provider.provider_type.as_str() {
+            let candidate = match provider.provider_type.as_str() {
                 "paxsenix-karaoke" => {
                     let mut query = vec![];
                     if let Some(i) = isrc {
@@ -330,55 +405,70 @@ impl LyricWaterfall {
                     if let Ok(resp) = self.client.get(&url).query(&query).send().await {
                         if resp.status().is_success() {
                             if let Ok(text) = resp.text().await {
-                                let timeline = if text.trim_start().starts_with('<') {
-                                    paxsenix_ttml::parse_apple_music_ttml(&text, &provider.id)
+                                if text.trim_start().starts_with('<') {
+                                    paxsenix_ttml::parse_apple_music_ttml(&text, &provider.id).ok()
                                 } else {
-                                    paxsenix_ttml::parse_musixmatch_richsync(&text, &provider.id)
-                                };
-                                if let Ok(tl) = timeline {
-                                    self.cache_timeline(db, source_track_id, isrc, &tl).ok();
-                                    return Ok(tl);
+                                    paxsenix_ttml::parse_musixmatch_richsync(&text, &provider.id).ok()
                                 }
+                            } else {
+                                None
                             }
+                        } else {
+                            None
                         }
+                    } else {
+                        None
                     }
                 }
                 "spotify-spclient" => {
-                    if let Some(sp_id) = source_track_id.strip_prefix("spotify:track:") {
+                    if let Some(sp_id) = spotify_id {
                         if let Ok(Some(sp_dc)) = crate::sources::lossless_relay::spotify_cookie_sync::load_encrypted_sp_dc() {
                             let scraper = crate::sources::lossless_relay::spotify_scraper::SpotifyScraper::new();
                             if let Ok(token) = scraper.get_token().await {
                                 let client = spotify_lyrics::SpotifyLyricsClient::new();
-                                if let Ok(tl) = client.fetch_internal_lyrics(sp_id, &token, &sp_dc).await {
-                                    self.cache_timeline(db, source_track_id, isrc, &tl).ok();
-                                    return Ok(tl);
-                                }
+                                client.fetch_internal_lyrics(sp_id, &token, &sp_dc).await.ok()
+                            } else {
+                                None
                             }
+                        } else {
+                            None
                         }
+                    } else {
+                        None
                     }
                 }
                 "spotify-lyrics-bridge" => {
-                    if let Some(sp_id) = source_track_id.strip_prefix("spotify:track:") {
+                    if let Some(sp_id) = spotify_id {
                         let client = spotify_lyrics::SpotifyLyricsClient::new();
-                        if let Ok(tl) = client.fetch_bypass_lyrics(&provider.base_url, sp_id).await {
-                            self.cache_timeline(db, source_track_id, isrc, &tl).ok();
-                            return Ok(tl);
-                        }
+                        client.fetch_bypass_lyrics(&provider.base_url, sp_id).await.ok()
+                    } else {
+                        None
                     }
                 }
                 "lrclib" => {
                     let client = lrclib_elrc::LrclibClient::new(&provider.base_url);
                     let dur_sec = if duration_ms > 0 { Some(duration_ms / 1000) } else { None };
-                    if let Ok(tl) = client.fetch_lyrics(clean_title, artist, album, dur_sec).await {
-                        self.cache_timeline(db, source_track_id, isrc, &tl).ok();
-                        return Ok(tl);
-                    }
+                    client.fetch_lyrics(clean_title, artist, album, dur_sec).await.ok()
                 }
-                "netease" => {
-                    // Try NetEase if configured
+                "netease" => None,
+                _ => None,
+            };
+
+            if let Some(tl) = candidate {
+                if tl.sync_type == SyncType::Syllable {
+                    self.cache_timeline(db, source_track_id, isrc, &tl).ok();
+                    return Ok(tl);
                 }
-                _ => {}
+                let best_rank = fallback_timeline.as_ref().map(|t| t.sync_type.rank()).unwrap_or(0);
+                if tl.sync_type.rank() > best_rank {
+                    self.cache_timeline(db, source_track_id, isrc, &tl).ok();
+                    fallback_timeline = Some(tl);
+                }
             }
+        }
+
+        if let Some(tl) = fallback_timeline {
+            return Ok(tl);
         }
 
         anyhow::bail!("no lyrics found for track {}", source_track_id)

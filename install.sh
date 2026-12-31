@@ -4,8 +4,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/Ranoes/echovena/main/install.sh | sh
 #
 # Environment overrides:
-#   ECHOVENA_VERSION            install a specific tag (e.g. v1.1.0); default: latest
+#   ECHOVENA_VERSION            install a specific tag (e.g. v1.2.0); default: latest
 #   ECHOVENA_INSTALL_DIR        where to put the binary; default: $HOME/.local/bin
+#   ECHOVENA_NO_MODIFY_PATH     set to 1 to skip appending $INSTALL_DIR to your shell profile
 #   ECHOVENA_BUILD_FROM_SOURCE  set to 1 to compile via cargo instead of downloading a release
 set -eu
 
@@ -162,15 +163,43 @@ else
       ok "${INSTALL_DIR} is in your PATH."
       ;;
     *)
-      warn "${INSTALL_DIR} is NOT currently in your PATH."
-      printf '%s\n' "  Add this line to your shell profile (~/.bashrc, ~/.zshrc, or ~/.profile):" >&2
-      printf '%s\n' "    export PATH=\"${INSTALL_DIR}:\$PATH\"" >&2
+      if [ "${ECHOVENA_NO_MODIFY_PATH:-0}" = "1" ]; then
+        warn "${INSTALL_DIR} is NOT currently in your PATH."
+        printf '%s\n' "  Add this line to your shell profile (~/.bashrc, ~/.zshrc, or ~/.profile):" >&2
+        printf '%s\n' "    export PATH=\"${INSTALL_DIR}:\$PATH\"" >&2
+      else
+        shell_name="$(basename "${SHELL:-}")"
+        case "$shell_name" in
+          zsh)  profile_file="$HOME/.zshrc" ;;
+          bash) profile_file="$HOME/.bashrc" ;;
+          *)    profile_file="$HOME/.profile" ;;
+        esac
+        export_line="export PATH=\"${INSTALL_DIR}:\$PATH\""
+        if [ -f "$profile_file" ] && grep -Fqs "$INSTALL_DIR" "$profile_file"; then
+          ok "${INSTALL_DIR} is already configured in ${profile_file}."
+        else
+          printf '\n# Added by EchoVena installer\n%s\n' "$export_line" >> "$profile_file"
+          ok "Added ${INSTALL_DIR} to ${profile_file}."
+        fi
+        warn "Restart your shell or run: source ${profile_file}"
+      fi
       ;;
   esac
 fi
 
+missing_deps=""
 if ! command -v yt-dlp >/dev/null 2>&1; then
-  info "Tip: for optional YouTube fallback stream extraction, install yt-dlp (e.g. 'pipx install yt-dlp' or https://github.com/yt-dlp/yt-dlp/releases)."
+  missing_deps="${missing_deps} yt-dlp"
+fi
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  missing_deps="${missing_deps} ffmpeg"
+fi
+if [ -n "$missing_deps" ]; then
+  if [ "$(uname -s)" = "Darwin" ]; then
+    info "Tip: for YouTube streaming and audio decode fallback, run: brew install${missing_deps}"
+  else
+    info "Tip: for YouTube streaming and audio decode fallback, install:${missing_deps} (via apt/dnf/pacman or pipx for yt-dlp)"
+  fi
 fi
 
 printf '\n%s\n' "${GREEN}Done.${RESET} Run ${BOLD}${BINARY}${RESET} to launch EchoVena." >&2

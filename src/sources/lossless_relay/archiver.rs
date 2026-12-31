@@ -8,7 +8,7 @@ use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::*;
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag, TagType};
+use lofty::tag::{ItemKey, Tag};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -64,13 +64,74 @@ pub fn upgrade_cover_art_url_to_hd(url: &str) -> String {
 
 /// Tags an audio file with Vorbis comments and embedded cover art using lofty,
 /// preserving existing non-empty tags, ISRC, lyrics, and embedded cover art.
-pub fn tag_flac_file(
+/// Parses a leading track number from a filename stem such as `"01 - Donda Chant"` or `"5. Track"`.
+pub fn parse_leading_track_number(stem: &str) -> Option<u32> {
+    let trimmed = stem.trim();
+    let digit_end = trimmed.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+    if digit_end == 0 || digit_end > 4 {
+        return None;
+    }
+    let rest = &trimmed[digit_end..];
+    let has_sep = rest.starts_with(" - ")
+        || rest.starts_with(". ")
+        || rest.starts_with('-')
+        || rest.starts_with('.')
+        || rest.starts_with('_')
+        || rest.starts_with(' ');
+    if !has_sep {
+        return None;
+    }
+    trimmed[..digit_end].parse::<u32>().ok().filter(|&n| n > 0)
+}
+
+/// Reads `(disc_number, track_number)` from embedded tags, falling back to a leading filename number.
+pub fn read_audio_disc_and_track(path: &Path) -> (u32, u32) {
+    let mut disc = 1u32;
+    let mut track = 0u32;
+    if let Ok(probe) = Probe::open(path) {
+        if let Ok(tagged) = probe.read() {
+            if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+                disc = tag.disk().unwrap_or(1).max(1);
+                track = tag.track().unwrap_or(0);
+            }
+        }
+    }
+    if track == 0 {
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            track = parse_leading_track_number(stem).unwrap_or(0);
+        }
+    }
+    (disc, track)
+}
+
+/// Sorts downloaded tracks in natural album sequence: `(disc, track_number, filename, title)`.
+pub fn sort_album_tracks(tracks: &mut [crate::sources::lossless_relay::db::DownloadedTrack]) {
+    tracks.sort_by_cached_key(|d| {
+        let path = Path::new(&d.file_path);
+        let (disc, track_num) = read_audio_disc_and_track(path);
+        let order_num = if track_num == 0 { u32::MAX } else { track_num };
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        (disc, order_num, fname, d.title.to_lowercase())
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn tag_audio_file_full(
     file_path: &Path,
     title: &str,
     artist: &str,
+    album_artist: Option<&str>,
     album: Option<&str>,
     track_number: Option<u32>,
+    track_total: Option<u32>,
+    disc_number: Option<u32>,
+    release_year: Option<&str>,
     isrc: Option<&str>,
+    lyrics_text: Option<&str>,
     cover_jpeg: Option<&[u8]>,
 ) -> Result<()> {
     let mut tagged_file = Probe::open(file_path)
@@ -78,10 +139,11 @@ pub fn tag_flac_file(
         .read()
         .context("failed to read audio file tags")?;
 
+    let default_tag_type = tagged_file.file_type().primary_tag_type();
     let mut tag = tagged_file
         .primary_tag_mut()
         .map(|t| t.clone())
-        .unwrap_or_else(|| Tag::new(TagType::VorbisComments));
+        .unwrap_or_else(|| Tag::new(default_tag_type));
 
     let has_title = tag.title().is_some_and(|s| !s.trim().is_empty());
     if !has_title && !title.trim().is_empty() {
@@ -93,6 +155,21 @@ pub fn tag_flac_file(
     if !has_artist && !artist.trim().is_empty() && !artist.eq_ignore_ascii_case("Unknown Artist") {
         tag.insert_text(ItemKey::TrackArtist, artist.to_string());
     }
+    let has_album_artist = tag
+        .get_string(ItemKey::AlbumArtist)
+        .is_some_and(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("Unknown Artist"));
+    if !has_album_artist {
+        let primary_artist = album_artist
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Unknown Artist"))
+            .or_else(|| {
+                let first = artist.split(',').next().unwrap_or(artist).trim();
+                (!first.is_empty() && !first.eq_ignore_ascii_case("Unknown Artist")).then_some(first)
+            });
+        if let Some(aa) = primary_artist {
+            tag.insert_text(ItemKey::AlbumArtist, aa.to_string());
+        }
+    }
     let has_album = tag
         .album()
         .is_some_and(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("Unknown Album"));
@@ -102,13 +179,32 @@ pub fn tag_flac_file(
         }
     }
     if tag.track().unwrap_or(0) == 0 {
-        if let Some(num) = track_number {
+        if let Some(num) = track_number.filter(|&n| n > 0) {
             tag.insert_text(ItemKey::TrackNumber, num.to_string());
+        }
+    }
+    if tag.track_total().unwrap_or(0) == 0 {
+        if let Some(total) = track_total.filter(|&n| n > 0) {
+            tag.insert_text(ItemKey::TrackTotal, total.to_string());
+        }
+    }
+    if tag.disk().unwrap_or(0) == 0 {
+        let disc = disc_number.filter(|&n| n > 0).unwrap_or(1);
+        tag.insert_text(ItemKey::DiscNumber, disc.to_string());
+    }
+    if tag.get_string(ItemKey::RecordingDate).is_none_or(|s| s.trim().is_empty()) {
+        if let Some(yr) = release_year.map(str::trim).filter(|s| !s.is_empty()) {
+            tag.insert_text(ItemKey::RecordingDate, yr.to_string());
         }
     }
     if tag.get_string(ItemKey::Isrc).is_none_or(|s| s.trim().is_empty()) {
         if let Some(code) = isrc.filter(|s| !s.trim().is_empty()) {
             tag.insert_text(ItemKey::Isrc, code.to_string());
+        }
+    }
+    if tag.get_string(ItemKey::Lyrics).is_none_or(|s| s.trim().is_empty()) {
+        if let Some(lyr) = lyrics_text.map(str::trim).filter(|s| !s.is_empty()) {
+            tag.insert_text(ItemKey::Lyrics, lyr.to_string());
         }
     }
 
@@ -125,6 +221,31 @@ pub fn tag_flac_file(
     tag.save_to_path(file_path, WriteOptions::default())
         .context("failed to save tags to audio file")?;
     Ok(())
+}
+
+pub fn tag_flac_file(
+    file_path: &Path,
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    track_number: Option<u32>,
+    isrc: Option<&str>,
+    cover_jpeg: Option<&[u8]>,
+) -> Result<()> {
+    tag_audio_file_full(
+        file_path,
+        title,
+        artist,
+        None,
+        album,
+        track_number,
+        None,
+        Some(1),
+        None,
+        isrc,
+        None,
+        cover_jpeg,
+    )
 }
 
 /// Convert a [`TrackInfo`] into a [`PlaylistTrack`] for archiving or syncing
@@ -202,25 +323,40 @@ pub async fn archive_single_track_with_ext_to(
     fs::write(&audio_path, audio_data)
         .with_context(|| format!("failed writing audio file {}", audio_path.display()))?;
 
-    // Tag audio file (Vorbis Comments + Cover art)
+    // Tag audio file (native tag format: Vorbis Comments / MP4 / ID3 + Lyrics + Cover art)
     let track_num = (track.position + 1) as u32;
-    tag_flac_file(
+    let lyrics_text = timeline.map(|tl| tl.to_enhanced_lrc());
+    tag_audio_file_full(
         &audio_path,
         &track.clean_title,
         &track.artist,
+        None,
         track.album.as_deref(),
         Some(track_num),
+        None,
+        Some(1),
+        None,
         track.isrc.as_deref(),
+        lyrics_text.as_deref(),
         cover_jpeg,
     )
     .ok();
 
     // Sidecar Enhanced LRC (.elrc)
-    if let Some(tl) = timeline {
-        let elrc_text = tl.to_enhanced_lrc();
+    if let Some(elrc_text) = lyrics_text {
         let elrc_path = target_dir.join(format!("{}.elrc", file_stem));
         fs::write(&elrc_path, elrc_text).ok();
     }
+
+    let measured_duration_ms = if track.duration_ms > 0 {
+        track.duration_ms as u64
+    } else {
+        Probe::open(&audio_path)
+            .ok()
+            .and_then(|p| p.read().ok())
+            .map(|t| t.properties().duration().as_millis() as u64)
+            .unwrap_or(0)
+    };
 
     // Update SQLite resolution_cache with local_archive_path
     let entry = match db.get_resolution(&track.source_track_id) {
@@ -247,7 +383,7 @@ pub async fn archive_single_track_with_ext_to(
         title: track.clean_title.clone(),
         artist: track.artist.clone(),
         album: track.album.clone(),
-        duration_ms: track.duration_ms.max(0) as u64,
+        duration_ms: measured_duration_ms,
         file_path: audio_path.to_string_lossy().to_string(),
         cover_art_url: track.cover_art_url.clone(),
         downloaded_at: chrono::Utc::now().timestamp(),
@@ -292,19 +428,50 @@ pub fn scan_and_sync_local_downloads(db: &Database, root: &Path) {
                             }
 
                             let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-                            let clean_title = if let Some((_, rest)) = file_stem.split_once(" - ") {
+                            let fallback_title = if let Some((_, rest)) = file_stem.split_once(" - ") {
                                 rest.to_string()
                             } else {
                                 file_stem.to_string()
                             };
                             let parent = path.parent();
-                            let album = parent.and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(|s| s.to_string());
-                            let artist = parent
+                            let fallback_album = parent.and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(|s| s.to_string());
+                            let fallback_artist = parent
                                 .and_then(|p| p.parent())
                                 .and_then(|p| p.file_name())
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("Unknown Artist")
                                 .to_string();
+
+                            let (clean_title, artist, album, duration_ms) = Probe::open(&path)
+                                .ok()
+                                .and_then(|p| p.read().ok())
+                                .map(|tagged| {
+                                    let dur = tagged.properties().duration().as_millis() as u64;
+                                    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+                                    let title = tag
+                                        .and_then(|t| t.title())
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| fallback_title.clone());
+                                    let art = tag
+                                        .and_then(|t| t.artist())
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| fallback_artist.clone());
+                                    let alb = tag
+                                        .and_then(|t| t.album())
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string)
+                                        .or_else(|| fallback_album.clone());
+                                    (title, art, alb, dur)
+                                })
+                                .unwrap_or((fallback_title, fallback_artist, fallback_album, 0));
 
                             if existing_keys.contains(&(artist.to_lowercase(), clean_title.to_lowercase())) {
                                 continue;
@@ -316,7 +483,7 @@ pub fn scan_and_sync_local_downloads(db: &Database, root: &Path) {
                                 title: clean_title,
                                 artist,
                                 album,
-                                duration_ms: 0,
+                                duration_ms,
                                 file_path: path_str,
                                 cover_art_url: None,
                                 downloaded_at: entry.metadata().ok().and_then(|m| m.modified().ok())
@@ -628,8 +795,8 @@ pub async fn resolve_and_archive_track_with_source(
                     .unwrap_or_else(std::env::temp_dir);
                 let tmp_dir = staging_root.join(format!("echovena_dl_{}_{}", std::process::id(), track.position));
                 let _ = fs::create_dir_all(&tmp_dir);
-                let tmp_file = tmp_dir.join("download.opus");
-                let tmp_str = tmp_file.to_str().unwrap_or("download.opus");
+                let tmp_file = tmp_dir.join("download.m4a");
+                let tmp_str = tmp_file.to_str().unwrap_or("download.m4a");
 
                 let mut cmd = tokio::process::Command::new("yt-dlp");
                 #[cfg(all(windows, feature = "youtube"))]
@@ -638,10 +805,10 @@ pub async fn resolve_and_archive_track_with_source(
                 cmd.creation_flags(0x0800_0000);
                 cmd.args([
                     "-f",
-                    "251/140/bestaudio",
+                    "140/bestaudio[ext=m4a]/bestaudio",
                     "-x",
                     "--audio-format",
-                    "opus",
+                    "m4a",
                     "--no-playlist",
                     "--no-warnings",
                     "-o",
@@ -652,20 +819,26 @@ pub async fn resolve_and_archive_track_with_source(
                 let _ = cmd.output().await?;
                 let downloaded = if tmp_file.exists() {
                     let bytes = fs::read(&tmp_file)?;
-                    Some((bytes, "opus".to_string()))
+                    Some((bytes, "m4a".to_string()))
                 } else {
-                    let mut found_bytes = None;
+                    let mut found = None;
                     if let Ok(entries) = fs::read_dir(&tmp_dir) {
                         for entry in entries.flatten() {
-                            if let Ok(b) = fs::read(entry.path()) {
+                            let ep = entry.path();
+                            if let Ok(b) = fs::read(&ep) {
                                 if b.len() > 1024 {
-                                    found_bytes = Some(b);
+                                    let found_ext = ep
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .unwrap_or("m4a")
+                                        .to_string();
+                                    found = Some((b, found_ext));
                                     break;
                                 }
                             }
                         }
                     }
-                    found_bytes.map(|bytes| (bytes, "opus".to_string()))
+                    found
                 };
                 let _ = fs::remove_dir_all(&tmp_dir);
                 downloaded.ok_or_else(|| {
@@ -1054,5 +1227,39 @@ mod tests {
             upgrade_cover_art_url_to_hd(yt_thumb),
             "https://i.ytimg.com/vi/abc123xyz/maxresdefault.jpg"
         );
+    }
+
+    #[test]
+    fn parse_leading_track_number_handles_common_formats() {
+        assert_eq!(parse_leading_track_number("01 - Donda Chant"), Some(1));
+        assert_eq!(parse_leading_track_number("05. Hurricane"), Some(5));
+        assert_eq!(parse_leading_track_number("12_Track Name"), Some(12));
+        assert_eq!(parse_leading_track_number("3 Song"), Some(3));
+        assert_eq!(parse_leading_track_number("00 - Intro"), None);
+        assert_eq!(parse_leading_track_number("24"), None);
+        assert_eq!(parse_leading_track_number("No Number Here"), None);
+    }
+
+    #[test]
+    fn sort_album_tracks_orders_by_track_number() {
+        let make = |file_path: &str, title: &str| crate::sources::lossless_relay::db::DownloadedTrack {
+            source_track_id: title.to_string(),
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            duration_ms: 180_000,
+            file_path: file_path.to_string(),
+            cover_art_url: None,
+            downloaded_at: 0,
+        };
+        let mut tracks = vec![
+            make("/nonexistent/05 - Fifth.opus", "Fifth"),
+            make("/nonexistent/02 - Second.opus", "Second"),
+            make("/nonexistent/01 - First.opus", "First"),
+            make("/nonexistent/03 - Third.opus", "Third"),
+        ];
+        sort_album_tracks(&mut tracks);
+        let ordered: Vec<&str> = tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(ordered, vec!["First", "Second", "Third", "Fifth"]);
     }
 }

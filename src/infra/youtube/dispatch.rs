@@ -48,6 +48,15 @@ enum Direction {
   Prev,
 }
 
+fn should_route_spotify_playback(app: &App) -> bool {
+  app.spotify_connected
+    && app.active_source == Source::Spotify
+    && !matches!(
+      app.track_table.context,
+      Some(crate::core::app::TrackTableContext::YouTubePlaylist)
+    )
+}
+
 fn is_foreign_uri(u: &str) -> bool {
   u.starts_with("radio:")
     || u.starts_with("local:")
@@ -107,15 +116,7 @@ pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool
           Some(crate::core::app::TrackTableContext::YouTubePlaylist)
         );
       let is_foreign = uris.first().is_some_and(|u| is_foreign_uri(u));
-      let spotify_active = {
-        let guard = app.lock().await;
-        guard.spotify_connected
-          && guard.active_source != Source::LosslessRelay
-          && !matches!(
-            guard.track_table.context,
-            Some(crate::core::app::TrackTableContext::YouTubePlaylist)
-          )
-      };
+      let spotify_active = should_route_spotify_playback(&*app.lock().await);
       let is_spotify = uris.first().is_some_and(|u| u.starts_with("spotify:"));
       if is_yt || (!is_foreign && (!is_spotify || !spotify_active)) {
         start_youtube_queue(app, uris, offset.unwrap_or(0)).await;
@@ -133,15 +134,7 @@ pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool
           Some(crate::core::app::TrackTableContext::YouTubePlaylist)
         );
       let is_foreign = uris.first().is_some_and(|u| is_foreign_uri(u));
-      let spotify_active = {
-        let guard = app.lock().await;
-        guard.spotify_connected
-          && guard.active_source != Source::LosslessRelay
-          && !matches!(
-            guard.track_table.context,
-            Some(crate::core::app::TrackTableContext::YouTubePlaylist)
-          )
-      };
+      let spotify_active = should_route_spotify_playback(&*app.lock().await);
       let is_spotify = uris.first().is_some_and(|u| u.starts_with("spotify:"));
       if is_yt || (!is_foreign && (!is_spotify || !spotify_active)) {
         start_youtube_queue(app, uris, offset.unwrap_or(0)).await;
@@ -159,15 +152,7 @@ pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool
           Some(crate::core::app::TrackTableContext::YouTubePlaylist)
         );
       let is_foreign = is_foreign_uri(uri);
-      let spotify_active = {
-        let guard = app.lock().await;
-        guard.spotify_connected
-          && guard.active_source != Source::LosslessRelay
-          && !matches!(
-            guard.track_table.context,
-            Some(crate::core::app::TrackTableContext::YouTubePlaylist)
-          )
-      };
+      let spotify_active = should_route_spotify_playback(&*app.lock().await);
       let is_spotify = uri.starts_with("spotify:");
       if is_yt || (!is_foreign && (!is_spotify || !spotify_active)) {
         let table_uris: Vec<String> = {
@@ -217,7 +202,12 @@ pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool
     },
     IoEvent::Seek(position_ms) => match player(app).await {
       Some(p) => {
-        let _ = p.seek(Duration::from_millis(*position_ms as u64));
+        if let Err(err) = p.seek(Duration::from_millis(*position_ms as u64)) {
+          log::debug!("youtube seek({position_ms}ms) failed: {err}");
+          if *position_ms == 0 {
+            return replay_current(app).await;
+          }
+        }
         true
       }
       None => false,
@@ -942,6 +932,387 @@ pub(crate) async fn download_for_queue_track(
   Ok(tmp)
 }
 
+fn evict_cached_audio(video_id: &str) {
+  let Some(cache_dir) = crate::core::paths::audio_cache_dir() else {
+    return;
+  };
+  for ext in ["m4a", "mp3", "flac", "opus", "webm"] {
+    let candidate = cache_dir.join(format!("{video_id}.{ext}"));
+    if candidate.exists() {
+      let _ = std::fs::remove_file(&candidate);
+    }
+  }
+}
+
+fn normalize_isrc_query(raw: Option<&str>) -> Option<String> {
+  let trimmed = raw?.trim();
+  if trimmed.len() >= 10 && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    Some(trimmed.to_ascii_uppercase())
+  } else {
+    None
+  }
+}
+
+const VARIANT_OR_NON_MUSIC_KEYWORDS: &[&str] = &[
+  "remix",
+  "live",
+  "cover",
+  "acoustic",
+  "slowed",
+  "reverb",
+  "nightcore",
+  "sped up",
+  "mashup",
+  "karaoke",
+  "instrumental",
+  "8d",
+  "lo-fi",
+  "lofi",
+  "bootleg",
+  "flip",
+  "tutorial",
+  "podcast",
+  "interview",
+  "reaction",
+  "gameplay",
+  "trailer",
+  "full concert",
+  "unplugged",
+  "demo",
+  "type beat",
+  "megamix",
+  "medley",
+  "hour loop",
+  "1 hour",
+];
+
+fn has_variant_keyword(text: &str) -> bool {
+  let lower = text.to_ascii_lowercase();
+  if VARIANT_OR_NON_MUSIC_KEYWORDS.iter().any(|kw| lower.contains(kw)) {
+    return true;
+  }
+  lower
+    .split(|c: char| !c.is_ascii_alphanumeric())
+    .any(|tok| tok == "mix")
+}
+
+/// Returns `true` when a track title/duration looks like a remix, live take,
+/// cover, edit, or non-music YouTube video that must not be swapped for a
+/// studio FLAC recording unless matched by exact ISRC.
+fn is_non_music_or_variant(title: &str, _artist: &str, duration_ms: u64) -> bool {
+  if duration_ms > 600_000 {
+    return true;
+  }
+  has_variant_keyword(title)
+}
+
+fn lookup_track_isrc(track: &TrackInfo) -> Option<String> {
+  let track_key = track.uri.clone().unwrap_or_else(|| {
+    track
+      .id
+      .clone()
+      .unwrap_or_else(|| format!("{}:{}", track.artists.join(", "), track.name))
+  });
+  let db = crate::sources::lossless_relay::db::Database::open_default().ok()?;
+  if let Ok(Some(pt)) = db.find_playlist_track_by_source_id(&track_key) {
+    if let Some(code) = normalize_isrc_query(pt.isrc.as_deref()) {
+      return Some(code);
+    }
+  }
+  if let Ok(Some(res)) = db.get_resolution(&track_key) {
+    if let Some(code) = normalize_isrc_query(res.isrc.as_deref()) {
+      return Some(code);
+    }
+  }
+  None
+}
+
+fn duration_within_tolerance(target_ms: u64, candidate_ms: u64) -> bool {
+  target_ms == 0 || candidate_ms == 0 || target_ms.abs_diff(candidate_ms) <= 10_000
+}
+
+fn normalize_match_text(s: &str) -> String {
+  s.to_ascii_lowercase()
+    .chars()
+    .filter(|c| c.is_ascii_alphanumeric() || c.is_whitespace())
+    .collect::<String>()
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Quality hierarchy resolver before falling back to YouTube `yt-dlp`:
+/// 1. Local downloaded FLAC/lossless archive (exact ISRC first, else strict title+artist+duration).
+/// 2. Mornye / Subsonic server FLAC (exact ISRC first, else strict match with anti-mixup guard).
+async fn try_higher_quality_audio(
+  track: &TrackInfo,
+  isrc: Option<&str>,
+) -> Option<(NamedTempFile, std::path::PathBuf, &'static str)> {
+  let artist_joined = track.artists.join(", ");
+  let is_variant = is_non_music_or_variant(&track.name, &artist_joined, track.duration_ms);
+  if is_variant && isrc.is_none() {
+    return None;
+  }
+
+  let target_title = normalize_match_text(&track.name);
+  let target_artist = normalize_match_text(track.artists.first().map(String::as_str).unwrap_or(""));
+
+  // Tier 1: Local offline archive
+  if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
+    if let Some(code) = isrc {
+      if let Ok(Some(entry)) = db.get_resolution_by_isrc(code) {
+        if let Some(path_str) = entry.local_archive_path {
+          let p = std::path::PathBuf::from(&path_str);
+          if p.is_file() {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("flac");
+            if let Ok(tmp) = create_audio_tempfile(&format!(".{ext}")) {
+              if std::fs::copy(&p, tmp.path()).is_ok() {
+                return Some((tmp, p, "Local FLAC"));
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if !is_variant && !target_title.is_empty() && !target_artist.is_empty() {
+      if let Ok(downloaded) = db.list_downloaded_tracks() {
+        for dt in downloaded {
+          if !duration_within_tolerance(track.duration_ms, dt.duration_ms) {
+            continue;
+          }
+          if normalize_match_text(&dt.title) == target_title
+            && normalize_match_text(&dt.artist).contains(&target_artist)
+            && !has_variant_keyword(&dt.title)
+          {
+            let p = std::path::PathBuf::from(&dt.file_path);
+            if p.is_file() {
+              let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("flac");
+              if let Ok(tmp) = create_audio_tempfile(&format!(".{ext}")) {
+                if std::fs::copy(&p, tmp.path()).is_ok() {
+                  return Some((tmp, p, "Local FLAC"));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Tier 2: Mornye / Subsonic server FLAC (when configured & reachable)
+  #[cfg(feature = "subsonic")]
+  {
+    if let Ok(registry) = crate::config::providers::ProviderRegistry::load_or_create_default() {
+      if let Some(cfg) = registry
+        .audio_providers
+        .iter()
+        .find(|p| p.enabled && p.provider_type == "opensubsonic")
+      {
+        let candidates = cfg.candidate_urls();
+        let password = cfg
+          .password_env
+          .as_deref()
+          .and_then(|k| std::env::var(k).ok())
+          .unwrap_or_default();
+        let username = cfg.username.clone().unwrap_or_else(|| "mornye".to_string());
+        if !candidates.is_empty() && !password.is_empty() {
+          if let Ok(base_url) =
+            crate::sources::lossless_relay::mornye_client::resolve_subsonic_base_url_with_timeout(
+              &candidates,
+              Duration::from_millis(800),
+              Duration::from_millis(1200),
+            )
+            .await
+          {
+            let sub = crate::infra::subsonic::SubsonicSource::new(base_url, username, password);
+            let query = format!("{} {}", artist_joined, track.name).trim().to_string();
+            if let Ok(Ok(hits)) =
+              tokio::time::timeout(Duration::from_millis(2500), sub.sync_search(&query, 8)).await
+            {
+              let matched = hits.into_iter().find(|cand| {
+                if let Some(code) = isrc {
+                  if cand
+                    .isrc
+                    .as_deref()
+                    .is_some_and(|ci| ci.trim().eq_ignore_ascii_case(code))
+                  {
+                    return true;
+                  }
+                }
+                if is_variant {
+                  return false;
+                }
+                if has_variant_keyword(&cand.title) {
+                  return false;
+                }
+                let cand_dur = cand.duration_ms.unwrap_or(0);
+                if !duration_within_tolerance(track.duration_ms, cand_dur) {
+                  return false;
+                }
+                let ct = normalize_match_text(&cand.title);
+                let ca = normalize_match_text(&cand.artist);
+                !target_title.is_empty()
+                  && ct == target_title
+                  && (target_artist.is_empty() || ca.contains(&target_artist) || target_artist.contains(&ca))
+              });
+
+              if let Some(best) = matched {
+                if let Ok(tmp) = create_audio_tempfile(".flac") {
+                  let dest = tmp.path().to_path_buf();
+                  if sub.download_track(&best.key, &dest).await.is_ok()
+                    && std::fs::metadata(&dest).map(|m| m.len() > 1024).unwrap_or(false)
+                  {
+                    return Some((tmp, dest, "Mornye FLAC"));
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  None
+}
+
+fn read_embedded_lyrics_timeline(path: &std::path::Path) -> Option<crate::lyrics::KaraokeTimeline> {
+  use lofty::file::TaggedFileExt;
+  use lofty::probe::Probe;
+  use lofty::tag::ItemKey;
+
+  let tagged = Probe::open(path).ok()?.read().ok()?;
+  let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+  let raw = tag.get_string(ItemKey::Lyrics)?.trim();
+  if raw.is_empty() {
+    return None;
+  }
+  if raw.contains("<tt") || raw.contains("<p begin=") {
+    if let Ok(tl) = crate::lyrics::paxsenix_ttml::parse_apple_music_ttml(raw, "mornye_flac") {
+      return Some(tl);
+    }
+  }
+  if raw.contains('[') && raw.contains(':') {
+    if let Ok(tl) = crate::lyrics::lrclib_elrc::parse_enhanced_lrc(raw, "mornye_flac") {
+      return Some(tl);
+    }
+  }
+  crate::lyrics::lrclib_elrc::parse_plain_lyrics(raw, "mornye_flac").ok()
+}
+
+async fn transcode_to_clean_flac(
+  input_path: &std::path::Path,
+  video_id: &str,
+) -> Result<(NamedTempFile, std::path::PathBuf)> {
+  let ffmpeg_bin = super::find_ffmpeg_dir()
+    .map(|d| d.join("ffmpeg"))
+    .unwrap_or_else(|| std::path::PathBuf::from("ffmpeg"));
+  let base_dir = crate::core::paths::audio_cache_dir().unwrap_or_else(std::env::temp_dir);
+  let _ = std::fs::create_dir_all(&base_dir);
+  let stage_path = base_dir.join(format!(
+    "echovena_recover_{}_{}.flac",
+    std::process::id(),
+    video_id
+  ));
+
+  let mut cmd = tokio::process::Command::new(&ffmpeg_bin);
+  #[cfg(windows)]
+  cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+  cmd
+    .arg("-hide_banner")
+    .arg("-loglevel")
+    .arg("error")
+    .arg("-y")
+    .arg("-i")
+    .arg(input_path)
+    .arg("-vn")
+    .arg("-c:a")
+    .arg("flac")
+    .arg(&stage_path);
+
+  let status = cmd
+    .status()
+    .await
+    .context("running ffmpeg to recover undecodable YouTube audio")?;
+  let valid = status.success()
+    && std::fs::metadata(&stage_path)
+      .map(|m| m.len() > 1024)
+      .unwrap_or(false);
+  if !valid {
+    let _ = std::fs::remove_file(&stage_path);
+    anyhow::bail!("ffmpeg recovery failed for {video_id}");
+  }
+
+  let out_tmp = create_audio_tempfile(".flac")?;
+  std::fs::copy(&stage_path, out_tmp.path())
+    .context("copying recovered flac into playback tempfile")?;
+
+  evict_cached_audio(video_id);
+  let play_path = if let Some(cache_dir) = crate::core::paths::audio_cache_dir() {
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let target = cache_dir.join(format!("{video_id}.flac"));
+    if std::fs::copy(&stage_path, &target).is_ok() {
+      target
+    } else {
+      out_tmp.path().to_path_buf()
+    }
+  } else {
+    out_tmp.path().to_path_buf()
+  };
+
+  let _ = std::fs::remove_file(&stage_path);
+  Ok((out_tmp, play_path))
+}
+
+async fn try_play_or_restage(
+  player: &Arc<LocalPlayer>,
+  path: &std::path::Path,
+  resume: Option<crate::infra::queue::ResumePoint>,
+) -> Result<()> {
+  let play_path = path.to_path_buf();
+  let decode_player = Arc::clone(player);
+  tokio::task::spawn_blocking(move || match resume {
+    Some(at) => crate::infra::queue::restage(&decode_player, &play_path, Some(at)),
+    None => decode_player.play_file(&play_path),
+  })
+  .await
+  .context("audio decode task failed")?
+}
+
+async fn play_or_recover_youtube_file(
+  player: &Arc<LocalPlayer>,
+  source: &YouTubeSource,
+  video_id: &str,
+  tmp: NamedTempFile,
+  path: std::path::PathBuf,
+  resume: Option<crate::infra::queue::ResumePoint>,
+) -> Result<(NamedTempFile, std::path::PathBuf)> {
+  let first_err = match try_play_or_restage(player, &path, resume).await {
+    Ok(()) => return Ok((tmp, path)),
+    Err(e) => e,
+  };
+  log::warn!("YouTube decode failed for {video_id} ({first_err:#}); attempting ffmpeg recovery");
+
+  if let Ok((fixed_tmp, fixed_path)) = transcode_to_clean_flac(&path, video_id).await {
+    if try_play_or_restage(player, &fixed_path, resume).await.is_ok() {
+      log::info!("Recovered YouTube audio for {video_id} via ffmpeg FLAC transcode");
+      return Ok((fixed_tmp, fixed_path));
+    }
+  }
+
+  log::warn!("Evicting corrupt cache and re-downloading YouTube audio for {video_id}");
+  evict_cached_audio(video_id);
+  drop(tmp);
+  let (fresh_tmp, fresh_path, _) = download_audio(source, video_id).await?;
+  if try_play_or_restage(player, &fresh_path, resume).await.is_ok() {
+    return Ok((fresh_tmp, fresh_path));
+  }
+  let (fixed_tmp, fixed_path) = transcode_to_clean_flac(&fresh_path, video_id).await?;
+  try_play_or_restage(player, &fixed_path, resume).await?;
+  Ok((fixed_tmp, fixed_path))
+}
+
 /// Decode-failure hint: without ffmpeg on `$PATH`, yt-dlp leaves the download
 /// as a fragmented DASH container some decoders reject.
 async fn decode_hint(app: &Arc<Mutex<App>>, e: impl std::fmt::Display) -> String {
@@ -952,13 +1323,266 @@ async fn decode_hint(app: &Arc<Mutex<App>>, e: impl std::fmt::Display) -> String
     .youtube_decode_failed(&e.to_string())
 }
 
+fn normalize_unicode_text(s: &str) -> String {
+  s.to_lowercase()
+    .chars()
+    .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+    .collect::<String>()
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+fn strip_title_noise(s: &str) -> String {
+  const NOISE_TAGS: &[&str] = &[
+    "official",
+    "audio",
+    "video",
+    "music video",
+    "lyrics",
+    "lyric",
+    "visualizer",
+    "remaster",
+    "remastered",
+    "explicit",
+    "clean",
+    "radio edit",
+    "album version",
+    "single version",
+    "feat",
+    "ft.",
+    "from \"",
+    "original",
+    "hd",
+    "4k",
+    "mv",
+  ];
+  let mut out = String::with_capacity(s.len());
+  let mut chars = s.chars().peekable();
+  while let Some(c) = chars.next() {
+    if c == '(' || c == '[' {
+      let close = if c == '(' { ')' } else { ']' };
+      let mut inner = String::new();
+      let mut closed = false;
+      for nc in chars.by_ref() {
+        if nc == close {
+          closed = true;
+          break;
+        }
+        inner.push(nc);
+      }
+      if closed {
+        let lower_inner = inner.to_lowercase();
+        let is_noise = NOISE_TAGS.iter().any(|t| lower_inner.contains(t));
+        if is_noise {
+          out.push(' ');
+          continue;
+        }
+        out.push(' ');
+        out.push_str(&inner);
+        out.push(' ');
+      } else {
+        out.push(' ');
+        out.push_str(&inner);
+      }
+    } else {
+      out.push(c);
+    }
+  }
+  let stripped = out.split(" | ").next().unwrap_or(&out);
+  let normalized = normalize_unicode_text(stripped);
+  if normalized.is_empty() {
+    normalize_unicode_text(s)
+  } else {
+    normalized
+  }
+}
+
+fn normalize_channel_name(s: &str) -> String {
+  let mut lower = s.trim().to_lowercase();
+  for suffix in [" - topic", " topic", " vevo", "vevo", " official"] {
+    if let Some(trimmed) = lower.strip_suffix(suffix) {
+      lower = trimmed.trim().to_string();
+    }
+  }
+  normalize_unicode_text(&lower)
+}
+
+fn extract_artist_tokens(artists: &[String]) -> Vec<String> {
+  let mut tokens = Vec::new();
+  for raw in artists {
+    let lower = raw
+      .to_lowercase()
+      .replace(" featuring ", ",")
+      .replace(" feat. ", ",")
+      .replace(" feat ", ",")
+      .replace(" ft. ", ",")
+      .replace(" ft ", ",")
+      .replace(" & ", ",")
+      .replace(" x ", ",")
+      .replace(';', ",");
+    for part in lower.split(',') {
+      let norm = normalize_channel_name(part);
+      if !norm.is_empty() && !tokens.iter().any(|t: &String| t == &norm) {
+        tokens.push(norm);
+      }
+    }
+  }
+  tokens
+}
+
+fn score_youtube_candidate(
+  target_title: &str,
+  target_artists: &[String],
+  target_duration_ms: u64,
+  cand_title: &str,
+  cand_artist: &str,
+  cand_duration_ms: u64,
+  is_music_scope: bool,
+) -> Option<i32> {
+  // 1. Hard Title Gate
+  let norm_target = strip_title_noise(target_title);
+  let norm_cand = strip_title_noise(cand_title);
+  if norm_target.is_empty() || norm_cand.is_empty() {
+    return None;
+  }
+  let exact_title = norm_cand == norm_target;
+  let title_contains = norm_cand.contains(&norm_target) || norm_target.contains(&norm_cand);
+  let target_tokens: Vec<&str> = norm_target.split_whitespace().collect();
+  let cand_tokens: Vec<&str> = norm_cand.split_whitespace().collect();
+  let matched_tokens = target_tokens
+    .iter()
+    .filter(|t| cand_tokens.iter().any(|ct| ct == *t))
+    .count();
+  let token_ok = matched_tokens >= 1 && matched_tokens * 2 >= target_tokens.len();
+  if !title_contains && !token_ok {
+    return None;
+  }
+
+  // 2. Hard Artist Gate
+  let target_artist_list = extract_artist_tokens(target_artists);
+  let norm_cand_artist = normalize_channel_name(cand_artist);
+  let norm_cand_title_full = normalize_unicode_text(cand_title);
+  let mut score: i32 = 0;
+
+  if !target_artist_list.is_empty() {
+    let artist_in_channel = target_artist_list.iter().any(|a| {
+      if norm_cand_artist.is_empty() {
+        return false;
+      }
+      if norm_cand_artist.contains(a) || a.contains(&norm_cand_artist) {
+        return true;
+      }
+      a.split_whitespace().any(|tok| {
+        tok.chars().count() >= 3 && norm_cand_artist.split_whitespace().any(|ct| ct == tok)
+      })
+    });
+    let artist_in_title = target_artist_list
+      .iter()
+      .any(|a| a.chars().count() >= 3 && norm_cand_title_full.contains(a));
+    if !artist_in_channel && !artist_in_title {
+      return None;
+    }
+    score += if artist_in_channel { 45 } else { 20 };
+  }
+
+  // 3. Hard Duration Sanity Gate
+  if target_duration_ms > 0 && cand_duration_ms > 0 {
+    let diff = target_duration_ms.abs_diff(cand_duration_ms);
+    if diff > 90_000 {
+      return None;
+    }
+    if diff <= 5_000 {
+      score += 40;
+    } else if diff <= 15_000 {
+      score += 25;
+    } else if diff <= 30_000 {
+      score += 10;
+    } else if diff > 45_000 {
+      score -= 30;
+    }
+  }
+
+  // 4. Title & Source Scoring
+  if exact_title {
+    score += 60;
+  } else if !target_tokens.is_empty() {
+    score += ((matched_tokens * 35) / target_tokens.len()) as i32;
+  }
+
+  if is_music_scope || cand_artist.to_lowercase().contains("- topic") {
+    score += 25;
+  }
+
+  // 5. Variant / remix guard (prefer studio audio when target is studio)
+  if !has_variant_keyword(target_title) && has_variant_keyword(cand_title) {
+    score -= 120;
+  }
+
+  Some(score)
+}
+
+fn pick_best_search_item(
+  items: &[crate::sources::youtube_search::SearchResultItem],
+  target_title: &str,
+  target_artists: &[String],
+  target_duration_ms: u64,
+  is_music_scope: bool,
+) -> Option<String> {
+  items
+    .iter()
+    .filter_map(|item| {
+      let vid = item.video_id.as_ref()?;
+      let cand_dur = item.duration_ms.max(0) as u64;
+      let score = score_youtube_candidate(
+        target_title,
+        target_artists,
+        target_duration_ms,
+        &item.title,
+        &item.artist,
+        cand_dur,
+        is_music_scope,
+      )?;
+      (score >= 20).then_some((score, vid.clone()))
+    })
+    .max_by_key(|(score, _)| *score)
+    .map(|(_, vid)| vid)
+}
+
+fn pick_best_track_info(
+  tracks: &[TrackInfo],
+  target_title: &str,
+  target_artists: &[String],
+  target_duration_ms: u64,
+) -> Option<String> {
+  tracks
+    .iter()
+    .filter_map(|t| {
+      let uri = t.uri.as_deref()?;
+      let vid = video_id_from_uri(uri).ok()?;
+      let cand_artist = t.artists.join(", ");
+      let score = score_youtube_candidate(
+        target_title,
+        target_artists,
+        target_duration_ms,
+        &t.name,
+        &cand_artist,
+        t.duration_ms,
+        false,
+      )?;
+      (score >= 20).then_some((score, vid.to_string()))
+    })
+    .max_by_key(|(score, _)| *score)
+    .map(|(_, vid)| vid)
+}
+
 /// Resolve a track to a YouTube video ID.
 /// 1. If uri starts with `youtube:`, extracts video ID.
 /// 2. If it's a URL or contains video ID, extracts it.
-/// 3. Checks SQLite `resolution_cache` for existing manual remap or auto resolution.
-/// 4. Queries YouTube InnerTube search with song title and artists (zero API keys).
-/// 5. Caches the successful match in SQLite `resolution_cache` so future playback is instant!
-/// 6. Falls back to yt-dlp search if needed.
+/// 3. Checks SQLite `resolution_cache` (ignoring legacy unverified `innertube_isrc` entries).
+/// 4. Queries YouTube InnerTube with quoted ISRC, then Music, then Video — strictly verifying
+///    title, artist, and duration before accepting or caching any candidate.
+/// 5. Falls back to `yt-dlp` search with the same strict candidate verification.
 async fn resolve_or_extract_video_id(
   app: &Arc<Mutex<App>>,
   track: &TrackInfo,
@@ -973,26 +1597,44 @@ async fn resolve_or_extract_video_id(
     }
   }
 
-  // 2. Check SQLite resolution cache
+  // 2. Check SQLite resolution cache (skip legacy unverified `innertube_isrc` entries)
   let track_key = track.uri.clone().unwrap_or_else(|| {
     track.id.clone().unwrap_or_else(|| format!("{}:{}", track.artists.join(", "), track.name))
   });
 
   if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
     if let Ok(Some(entry)) = db.get_resolution(&track_key) {
-      if let Some(path) = entry.local_archive_path {
-        if let Some(id) = super::extract_youtube_video_id(&path) {
-          return Ok(id);
+      if entry.resolution_method != "innertube_isrc" {
+        if let Some(path) = entry.local_archive_path {
+          if let Some(id) = super::extract_youtube_video_id(&path) {
+            return Ok(id);
+          }
         }
       }
     }
   }
 
-  // 3. Search via YouTube InnerTube (fast, zero API keys)
+  // 3. Look up playlist_track metadata (for ISRC + duration + fallback title/artist)
   let mut track_name = track.name.clone();
   let mut track_artists = track.artists.clone();
-  if track_artists.is_empty() || track_name.starts_with("spotify:") {
-    if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
+  let mut target_duration_ms = track.duration_ms;
+  let mut isrc: Option<String> = None;
+  if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
+    if let Ok(Some(pt)) = db.find_playlist_track_by_source_id(&track_key) {
+      isrc = normalize_isrc_query(pt.isrc.as_deref());
+      if target_duration_ms == 0 && pt.duration_ms > 0 {
+        target_duration_ms = pt.duration_ms as u64;
+      }
+      if track_artists.is_empty() || track_name.starts_with("spotify:") {
+        if !pt.clean_title.trim().is_empty() {
+          track_name = pt.clean_title;
+        }
+        if !pt.artist.trim().is_empty() {
+          track_artists = vec![pt.artist];
+        }
+      }
+    }
+    if track_artists.is_empty() || track_name.starts_with("spotify:") {
       if let Ok(Some((title, artist))) = db.find_track_metadata(&track_key) {
         track_name = title;
         track_artists = vec![artist];
@@ -1000,7 +1642,46 @@ async fn resolve_or_extract_video_id(
     }
   }
 
-  let query = format!("{} {}", track_name, track_artists.join(" "));
+  let primary_artist = track_artists
+    .first()
+    .map(|a| a.split(',').next().unwrap_or(a).trim().to_string())
+    .unwrap_or_default();
+  let client = crate::sources::youtube_search::InnerTubeClient::new();
+
+  // 3a. Quoted ISRC-first lookup on YouTube Music, strictly verified against title/artist/duration.
+  if let Some(ref code) = isrc {
+    let quoted = format!("\"{code}\"");
+    if let Ok(items) = client
+      .search(&quoted, crate::sources::youtube_search::SearchScope::Music)
+      .await
+    {
+      if let Some(vid) = pick_best_search_item(
+        &items,
+        &track_name,
+        &track_artists,
+        target_duration_ms,
+        true,
+      ) {
+        if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
+          let entry = crate::sources::lossless_relay::db::ResolutionEntry {
+            source_track_id: track_key,
+            isrc: Some(code.clone()),
+            qobuz_id: None,
+            tidal_id: None,
+            resolution_method: "innertube_isrc_v2".to_string(),
+            match_confidence: 0.99,
+            local_archive_path: Some(format!("youtube:{}", vid)),
+            resolved_at: chrono::Utc::now().timestamp(),
+          };
+          let _ = db.upsert_resolution(&entry);
+        }
+        return Ok(vid);
+      }
+    }
+  }
+
+  // 3b. Verified Title + Artist search via YouTube InnerTube (Music, then Video fallback)
+  let query = format!("{} {}", track_name, primary_artist);
   let clean_query = query.trim();
   if !clean_query.is_empty() {
     {
@@ -1008,35 +1689,48 @@ async fn resolve_or_extract_video_id(
       guard.set_status_message(format!("\u{1F50D} Resolving '{}' on YouTube...", track_name), 15);
     }
 
-    let client = crate::sources::youtube_search::InnerTubeClient::new();
-    // First try music scope
-    let search_res = client.search(clean_query, crate::sources::youtube_search::SearchScope::Music).await;
-    let found = match search_res {
-      Ok(items) if !items.is_empty() => items.into_iter().find_map(|item| item.video_id),
-      _ => None,
+    let music_hit = match client
+      .search(clean_query, crate::sources::youtube_search::SearchScope::Music)
+      .await
+    {
+      Ok(items) => pick_best_search_item(
+        &items,
+        &track_name,
+        &track_artists,
+        target_duration_ms,
+        true,
+      ),
+      Err(_) => None,
     };
 
-    let video_id_opt = match found {
+    let video_id_opt = match music_hit {
       Some(vid) => Some(vid),
       None => {
-        // Fallback to All scope
-        if let Ok(items) = client.search(clean_query, crate::sources::youtube_search::SearchScope::Video).await {
-          items.into_iter().find_map(|item| item.video_id)
-        } else {
-          None
+        let video_query = format!("{} {} official audio", primary_artist, track_name);
+        match client
+          .search(video_query.trim(), crate::sources::youtube_search::SearchScope::Video)
+          .await
+        {
+          Ok(items) => pick_best_search_item(
+            &items,
+            &track_name,
+            &track_artists,
+            target_duration_ms,
+            false,
+          ),
+          Err(_) => None,
         }
       }
     };
 
     if let Some(vid) = video_id_opt {
-      // Cache resolution in SQLite
       if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
         let entry = crate::sources::lossless_relay::db::ResolutionEntry {
           source_track_id: track_key,
-          isrc: None,
+          isrc: isrc.clone(),
           qobuz_id: None,
           tidal_id: None,
-          resolution_method: "innertube_auto".to_string(),
+          resolution_method: "innertube_verified".to_string(),
           match_confidence: 0.95,
           local_archive_path: Some(format!("youtube:{}", vid)),
           resolved_at: chrono::Utc::now().timestamp(),
@@ -1047,29 +1741,26 @@ async fn resolve_or_extract_video_id(
     }
   }
 
-  // 4. Fallback to yt-dlp search
+  // 4. Fallback to yt-dlp search with strict candidate verification
   let source = build_source(app).await;
   if let Ok(search) = source.search(clean_query).await {
-    if let Some(first) = search.tracks.first() {
-      if let Some(ref uri) = first.uri {
-        if let Ok(vid) = video_id_from_uri(uri) {
-          let vid_str = vid.to_string();
-          if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
-            let entry = crate::sources::lossless_relay::db::ResolutionEntry {
-              source_track_id: track_key,
-              isrc: None,
-              qobuz_id: None,
-              tidal_id: None,
-              resolution_method: "ytdlp_search".to_string(),
-              match_confidence: 0.90,
-              local_archive_path: Some(format!("youtube:{}", vid_str)),
-              resolved_at: chrono::Utc::now().timestamp(),
-            };
-            let _ = db.upsert_resolution(&entry);
-          }
-          return Ok(vid_str);
-        }
+    if let Some(vid_str) =
+      pick_best_track_info(&search.tracks, &track_name, &track_artists, target_duration_ms)
+    {
+      if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
+        let entry = crate::sources::lossless_relay::db::ResolutionEntry {
+          source_track_id: track_key,
+          isrc: isrc.clone(),
+          qobuz_id: None,
+          tidal_id: None,
+          resolution_method: "ytdlp_search".to_string(),
+          match_confidence: 0.90,
+          local_archive_path: Some(format!("youtube:{}", vid_str)),
+          resolved_at: chrono::Utc::now().timestamp(),
+        };
+        let _ = db.upsert_resolution(&entry);
       }
+      return Ok(vid_str);
     }
   }
 
@@ -1178,16 +1869,9 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
     return;
   }
 
-  let video_id = match resolve_or_extract_video_id(app, &tracks[index]).await {
-    Ok(id) => {
-      tracks[index].uri = Some(uri_for_video_id(&id));
-      id
-    }
-    Err(e) => {
-      set_error(app, e.to_string()).await;
-      return;
-    }
-  };
+  // Check ISRC-first higher-quality local/Mornye FLAC before falling back to YouTube yt-dlp.
+  let pre_isrc = lookup_track_isrc(&tracks[index]);
+  let hq_hit = try_higher_quality_audio(&tracks[index], pre_isrc.as_deref()).await;
 
   let source = Arc::new(build_source(app).await);
 
@@ -1197,6 +1881,54 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
 
   let Some(player) = acquire_player(app).await else {
     return;
+  };
+
+  if let Some((hq_tmp, hq_path, quality_label)) = hq_hit {
+    if try_play_or_restage(&player, &hq_path, None).await.is_ok() {
+      let volume = app.lock().await.runtime_state.volume_percent;
+      player.set_volume(volume);
+      let display = tracks[index].name.clone();
+      let artists = tracks[index].artists.join(", ");
+      let dur = tracks[index].duration_ms;
+      let mut guard = app.lock().await;
+      let mut state = YouTubePlaybackState {
+        player,
+        source,
+        tracks,
+        index,
+        advancing: false,
+        tempfile: hq_tmp,
+        audio_path: hq_path,
+        shuffle_backup: None,
+        resume_at: None,
+        prebuffering_id: None,
+        prebuffered_id: None,
+        radio_fetched_for: None,
+        radio_fetching: false,
+      };
+      if guard.decoded_shuffle {
+        state.set_shuffle(true);
+      }
+      guard.youtube_playback = Some(state);
+      guard.begin_lyrics_loading();
+      guard.set_status_message(format!("\u{266a} {display} [{quality_label}]"), 4);
+      drop(guard);
+      spawn_karaoke_lyrics_fetch(Arc::clone(app), display, artists, dur);
+      spawn_eager_queue_prebuffer(Arc::clone(app));
+      spawn_infinite_autoplay_prefetch(Arc::clone(app));
+      return;
+    }
+  }
+
+  let video_id = match resolve_or_extract_video_id(app, &tracks[index]).await {
+    Ok(id) => {
+      tracks[index].uri = Some(uri_for_video_id(&id));
+      id
+    }
+    Err(e) => {
+      set_error(app, e.to_string()).await;
+      return;
+    }
   };
 
   // yt-dlp can take a while; let the user know something is happening.
@@ -1225,12 +1957,10 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
       return;
     }
   };
-  let play_path = path.clone();
-  let decode_player = Arc::clone(&player);
-  let result = tokio::task::spawn_blocking(move || decode_player.play_file(&play_path)).await;
+  let result = play_or_recover_youtube_file(&player, &source, &video_id, tmp, path, None).await;
 
   match result {
-    Ok(Ok(())) => {
+    Ok((tmp, path)) => {
       let volume = app.lock().await.runtime_state.volume_percent;
       player.set_volume(volume);
 
@@ -1263,24 +1993,14 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
         state.set_shuffle(true);
       }
       guard.youtube_playback = Some(state);
+      guard.begin_lyrics_loading();
       guard.set_status_message(format!("\u{266a} {display}"), 4);
       drop(guard);
       spawn_karaoke_lyrics_fetch(Arc::clone(app), display, artists, dur);
       spawn_eager_queue_prebuffer(Arc::clone(app));
       spawn_infinite_autoplay_prefetch(Arc::clone(app));
     }
-    Ok(Err(e)) => set_error(app, decode_hint(app, e).await).await,
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_task_failed(&e.to_string()),
-      )
-      .await
-    }
+    Err(e) => set_error(app, decode_hint(app, e).await).await,
   }
 }
 
@@ -1352,8 +2072,11 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
         }
       }
 
-      // Queue boundary: clear the optimistic guard so it doesn't wedge
-      // auto-advance off for the rest of the track.
+      // Queue boundary: on Prev at track 0, restart from the beginning;
+      // on Next at the end, clear the optimistic guard.
+      if matches!(direction, Direction::Prev) {
+        return replay_current(app).await;
+      }
       if let Some(s) = app.lock().await.youtube_playback.as_mut() {
         s.advancing = false;
       }
@@ -1467,6 +2190,26 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
     }
   };
   let name = track.name.clone();
+  let pre_isrc = lookup_track_isrc(&track);
+  if let Some((hq_tmp, hq_path, quality_label)) =
+    try_higher_quality_audio(&track, pre_isrc.as_deref()).await
+  {
+    let resume = {
+      let mut guard = app.lock().await;
+      guard
+        .youtube_playback
+        .as_mut()
+        .and_then(|s| s.resume_at.take())
+    };
+    if try_play_or_restage(&player, &hq_path, resume).await.is_ok() {
+      commit_index(app, target, hq_tmp, hq_path, None).await;
+      app
+        .lock()
+        .await
+        .set_status_message(format!("\u{266a} {name} [{quality_label}]"), 4);
+      return;
+    }
+  }
 
   {
     let mut guard = app.lock().await;
@@ -1508,7 +2251,6 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
       return;
     }
   };
-  let play_path = path.clone();
   // Taken after the download: a device recovery during it leaves the pause
   // to apply here.
   let resume = {
@@ -1518,32 +2260,16 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
       .as_mut()
       .and_then(|s| s.resume_at.take())
   };
-  let decode_player = Arc::clone(&player);
-  let result = tokio::task::spawn_blocking(move || {
-    crate::infra::queue::restage(&decode_player, &play_path, resume)
-  })
-  .await;
+  let result = play_or_recover_youtube_file(&player, &source, &video_id, tmp, path, resume).await;
 
   match result {
-    Ok(Ok(())) => {
+    Ok((tmp, path)) => {
       let resolved = resolved.map(|track| (uri_for_video_id(&video_id), track));
       commit_index(app, target, tmp, path, resolved).await
     }
-    Ok(Err(e)) => {
-      teardown_youtube(app).await;
-      set_error(app, decode_hint(app, e).await).await;
-    }
     Err(e) => {
       teardown_youtube(app).await;
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_task_failed(&e.to_string()),
-      )
-      .await;
+      set_error(app, decode_hint(app, e).await).await;
     }
   }
 }
@@ -1578,6 +2304,7 @@ async fn commit_index(
     None
   };
   if let Some((display, artists, dur)) = track_meta {
+    guard.begin_lyrics_loading();
     guard.set_status_message(format!("\u{266a} {display}"), 4);
     drop(guard);
     spawn_karaoke_lyrics_fetch(Arc::clone(app), display, artists, dur);
@@ -1742,169 +2469,273 @@ pub(crate) fn spawn_karaoke_lyrics_fetch(
   });
 }
 
-pub(crate) async fn refetch_active_karaoke_lyrics(
-  app: Arc<Mutex<App>>,
-  force: bool,
-) {
-  let (title, artist, duration_ms, isrc, _provider_idx) = {
-    let guard = app.lock().await;
-    #[cfg(feature = "subsonic")]
-    let active_sub = guard.subsonic_playback.as_ref();
-    #[cfg(not(feature = "subsonic"))]
-    let active_sub: Option<&()> = None;
-    #[cfg(feature = "local-files")]
-    let active_local = guard.local_playback.as_ref();
-    #[cfg(not(feature = "local-files"))]
-    let active_local: Option<&()> = None;
+struct ActiveLyricsContext {
+  title: String,
+  artist: String,
+  duration_ms: u64,
+  isrc: Option<String>,
+  spotify_id: Option<String>,
+  youtube_id: Option<String>,
+  provider_idx: usize,
+}
 
-    let playing = if let Some(queue_track) = if let Some(crate::infra::queue::QueueNowPlaying::Decoded(d)) = guard.queue_now.as_ref() {
+fn extract_active_lyrics_context(guard: &App) -> Option<ActiveLyricsContext> {
+  #[cfg(feature = "subsonic")]
+  let active_sub = guard.subsonic_playback.as_ref();
+  #[cfg(not(feature = "subsonic"))]
+  let active_sub: Option<&()> = None;
+  #[cfg(feature = "local-files")]
+  let active_local = guard.local_playback.as_ref();
+  #[cfg(not(feature = "local-files"))]
+  let active_local: Option<&()> = None;
+
+  let provider_idx = guard.view.karaoke_provider_index;
+  let playing = if let Some(queue_track) =
+    if let Some(crate::infra::queue::QueueNowPlaying::Decoded(d)) = guard.queue_now.as_ref() {
       Some(&d.track)
-    } else if let Some(crate::infra::queue::QueueNowPlaying::Spotify { track }) = guard.queue_now.as_ref() {
+    } else if let Some(crate::infra::queue::QueueNowPlaying::Spotify { track }) =
+      guard.queue_now.as_ref()
+    {
       Some(track)
     } else {
       None
     } {
-      Some((queue_track.name.clone(), queue_track.artists.join(", "), if queue_track.duration_ms > 0 { Some(queue_track.duration_ms) } else { None }, None))
-    } else if let Some(sub) = active_sub {
-      #[cfg(feature = "subsonic")]
-      {
-        sub.current().map(|t| (t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, sub.isrc.clone()))
-      }
-      #[cfg(not(feature = "subsonic"))]
-      {
-        let _ = sub;
-        None
-      }
-    } else if let Some(local) = active_local {
-      #[cfg(feature = "local-files")]
-      {
-        Some((local.name.clone(), local.artists.clone(), if local.duration_ms > 0 { Some(local.duration_ms) } else { None }, local.isrc.clone()))
-      }
-      #[cfg(not(feature = "local-files"))]
-      {
-        let _ = local;
-        None
-      }
-    } else if let Some(yt) = guard.youtube_playback.as_ref() {
-      yt.current().map(|t| (t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, None))
-    } else if let Some(l) = guard.lossless_playback.as_ref() {
-      l.current_track.as_ref().map(|t| (t.clean_title.clone(), t.artist.clone(), if t.duration_ms > 0 { Some(t.duration_ms as u64) } else { None }, t.isrc.clone()))
-    } else if let Some(snapshot) = crate::infra::media_metadata::tracking_playback_snapshot(&guard) {
-      let primary_artist = snapshot.primary_artist();
-      let dur = if snapshot.metadata.duration_ms > 0 { Some(snapshot.metadata.duration_ms as u64) } else { None };
-      Some((snapshot.metadata.title, primary_artist, dur, None))
-    } else if guard.view.track_table_index < guard.track_table.tracks.len() {
-      let t = &guard.track_table.tracks[guard.view.track_table_index];
-      Some((t.name.clone(), t.artists.join(", "), if t.duration_ms > 0 { Some(t.duration_ms) } else { None }, None))
-    } else {
-      None
-    };
-
-    match playing {
-      Some((t, a, d, i)) => (t, a, d.unwrap_or(0), i, ()),
-      None => return,
+    let sp_id = queue_track
+      .uri
+      .as_deref()
+      .and_then(|u| u.strip_prefix("spotify:track:"))
+      .map(str::to_string);
+    let yt_id = queue_track
+      .uri
+      .as_deref()
+      .and_then(super::extract_youtube_video_id);
+    Some((
+      queue_track.name.clone(),
+      queue_track.artists.join(", "),
+      (queue_track.duration_ms > 0).then_some(queue_track.duration_ms),
+      None,
+      sp_id,
+      yt_id,
+    ))
+  } else if let Some(sub) = active_sub {
+    #[cfg(feature = "subsonic")]
+    {
+      sub.current().map(|t| {
+        (
+          t.name.clone(),
+          t.artists.join(", "),
+          (t.duration_ms > 0).then_some(t.duration_ms),
+          sub.isrc.clone(),
+          None,
+          None,
+        )
+      })
     }
+    #[cfg(not(feature = "subsonic"))]
+    {
+      let _ = sub;
+      None
+    }
+  } else if let Some(local) = active_local {
+    #[cfg(feature = "local-files")]
+    {
+      Some((
+        local.name.clone(),
+        local.artists.clone(),
+        (local.duration_ms > 0).then_some(local.duration_ms),
+        local.isrc.clone(),
+        None,
+        None,
+      ))
+    }
+    #[cfg(not(feature = "local-files"))]
+    {
+      let _ = local;
+      None
+    }
+  } else if let Some(yt) = guard.youtube_playback.as_ref() {
+    yt.current().map(|t| {
+      let sp_id = t
+        .uri
+        .as_deref()
+        .and_then(|u| u.strip_prefix("spotify:track:"))
+        .map(str::to_string);
+      let yt_id = t
+        .id
+        .as_deref()
+        .filter(|s| s.len() == 11)
+        .map(str::to_string)
+        .or_else(|| t.uri.as_deref().and_then(super::extract_youtube_video_id));
+      (
+        t.name.clone(),
+        t.artists.join(", "),
+        (t.duration_ms > 0).then_some(t.duration_ms),
+        None,
+        sp_id,
+        yt_id,
+      )
+    })
+  } else if let Some(l) = guard.lossless_playback.as_ref() {
+    l.current_track.as_ref().map(|t| {
+      (
+        t.clean_title.clone(),
+        t.artist.clone(),
+        (t.duration_ms > 0).then_some(t.duration_ms as u64),
+        t.isrc.clone(),
+        None,
+        None,
+      )
+    })
+  } else if let Some(snapshot) = crate::infra::media_metadata::tracking_playback_snapshot(guard) {
+    let primary_artist = snapshot.primary_artist();
+    let dur = (snapshot.metadata.duration_ms > 0).then_some(snapshot.metadata.duration_ms as u64);
+    Some((snapshot.metadata.title, primary_artist, dur, None, None, None))
+  } else if guard.view.track_table_index < guard.track_table.tracks.len() {
+    let t = &guard.track_table.tracks[guard.view.track_table_index];
+    let sp_id = t
+      .uri
+      .as_deref()
+      .and_then(|u| u.strip_prefix("spotify:track:"))
+      .map(str::to_string);
+    let yt_id = t
+      .uri
+      .as_deref()
+      .and_then(super::extract_youtube_video_id);
+    Some((
+      t.name.clone(),
+      t.artists.join(", "),
+      (t.duration_ms > 0).then_some(t.duration_ms),
+      None,
+      sp_id,
+      yt_id,
+    ))
+  } else {
+    None
   };
 
+  playing.map(|(title, artist, dur, isrc, spotify_id, youtube_id)| ActiveLyricsContext {
+    title,
+    artist,
+    duration_ms: dur.unwrap_or(0),
+    isrc,
+    spotify_id,
+    youtube_id,
+    provider_idx,
+  })
+}
+
+fn lyrics_track_key(title: &str, artist: &str) -> String {
   let (clean_artist, clean_title) =
-    crate::sources::lossless_relay::youtube_importer::clean_youtube_title(&title, Some(&artist));
-  let dur_sec = if duration_ms > 0 { Some((duration_ms / 1000) as i64) } else { None };
-  let track_key = format!("{}:{}", clean_artist.to_lowercase(), clean_title.to_lowercase());
+    crate::sources::lossless_relay::youtube_importer::clean_youtube_title(title, Some(artist));
+  format!(
+    "{}:{}",
+    clean_artist.to_lowercase(),
+    clean_title.to_lowercase()
+  )
+}
 
-  // If not forcing, check DB cache first
-  if !force {
-    if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
-      if let Ok(Some(entry)) = db.get_lyrics(&track_key) {
-        if let Ok(mut tl) = serde_json::from_str::<crate::lyrics::KaraokeTimeline>(&entry.timeline_json) {
-          tl.ensure_romanization();
-          let lines: Vec<(u128, String)> = tl.lines.iter().map(|l| (l.start_time_ms as u128, l.text.clone())).collect();
-          let mut guard = app.lock().await;
-          guard.view.active_karaoke_timeline = Some(tl.clone());
-          guard.set_lyrics(crate::core::app::LyricsStatus::Found, Some(lines), true);
-          guard.set_status_message(format!("Lyrics cached ({})", tl.provider), 3);
-          return;
-        }
-      }
-    }
-  }
-
-  // Auto Waterfall: Priority LRCLIB (exact get -> fuzzy search) -> Paxsenix
+async fn try_fetch_lrclib(
+  clean_artist: &str,
+  clean_title: &str,
+  raw_artist: &str,
+  raw_title: &str,
+  dur_sec: Option<i64>,
+) -> Option<crate::lyrics::KaraokeTimeline> {
   let client = crate::lyrics::lrclib_elrc::LrclibClient::default();
-  let mut timeline = None;
+  let mut best_static: Option<crate::lyrics::KaraokeTimeline> = None;
 
-  // 1. Exact match via LRCLIB /api/get (if artist is known)
+  let mut try_candidate = |tl: crate::lyrics::KaraokeTimeline| -> Option<crate::lyrics::KaraokeTimeline> {
+    if tl.sync_type != crate::lyrics::SyncType::Unsynced {
+      return Some(tl);
+    }
+    if best_static.is_none() {
+      best_static = Some(tl);
+    }
+    None
+  };
+
   if !clean_artist.is_empty() && clean_artist != "Unknown Artist" {
-    timeline = client.fetch_lyrics(&clean_title, &clean_artist, None, dur_sec).await.ok();
-  }
-
-  // 2. Fuzzy search via LRCLIB /api/search with "clean_artist clean_title"
-  if timeline.is_none() && !clean_artist.is_empty() && clean_artist != "Unknown Artist" {
-    timeline = client.search_lyrics(&format!("{} {}", clean_artist, clean_title)).await.ok();
-  }
-
-  // 3. Fuzzy search via LRCLIB /api/search with clean_title
-  if timeline.is_none() && !clean_title.is_empty() {
-    timeline = client.search_lyrics(&clean_title).await.ok();
-  }
-
-  // 4. Fuzzy search via LRCLIB /api/search with raw YouTube artist + title
-  if timeline.is_none() && !artist.is_empty() && !title.is_empty() {
-    timeline = client.search_lyrics(&format!("{} {}", artist, title)).await.ok();
-  }
-
-  // 5. Fuzzy search via LRCLIB /api/search with raw YouTube title
-  if timeline.is_none() && !title.is_empty() && title != clean_title {
-    timeline = client.search_lyrics(&title).await.ok();
-  }
-
-  // 6. Paxsenix fallback with ISRC (when available) or "clean_artist clean_title"
-  if timeline.is_none() {
-    let url = "https://lyrics.paxsenix.org/lyrics";
-    let http = reqwest::Client::new();
-    let req = if let Some(code) = isrc.as_deref().filter(|s| !s.trim().is_empty()) {
-      http.get(url).query(&[("isrc", code)])
-    } else {
-      let query_str = if !clean_artist.is_empty() && clean_artist != "Unknown Artist" {
-        format!("{} {}", clean_artist, clean_title)
-      } else {
-        clean_title.clone()
-      };
-      http.get(url).query(&[("q", query_str)])
-    };
-    if let Ok(resp) = req.send().await {
-      if let Ok(text) = resp.text().await {
-        if text.trim_start().starts_with('<') {
-          timeline = crate::lyrics::paxsenix_ttml::parse_apple_music_ttml(&text, "paxsenix_ttml").ok();
-        } else {
-          timeline = crate::lyrics::paxsenix_ttml::parse_musixmatch_richsync(&text, "paxsenix_richsync").ok();
-        }
+    if let Ok(tl) = client.fetch_lyrics(clean_title, clean_artist, None, dur_sec).await {
+      if let Some(hit) = try_candidate(tl) {
+        return Some(hit);
+      }
+    }
+    if let Ok(tl) = client.search_lyrics(&format!("{} {}", clean_artist, clean_title)).await {
+      if let Some(hit) = try_candidate(tl) {
+        return Some(hit);
       }
     }
   }
 
-  // 7. Paxsenix fallback with raw title
-  if timeline.is_none() && !title.is_empty() && title != clean_title {
-    let url = "https://lyrics.paxsenix.org/lyrics";
-    let http = reqwest::Client::new();
-    if let Ok(resp) = http.get(url).query(&[("q", &title)]).send().await {
-      if let Ok(text) = resp.text().await {
-        if text.trim_start().starts_with('<') {
-          timeline = crate::lyrics::paxsenix_ttml::parse_apple_music_ttml(&text, "paxsenix_ttml").ok();
-        } else {
-          timeline = crate::lyrics::paxsenix_ttml::parse_musixmatch_richsync(&text, "paxsenix_richsync").ok();
-        }
+  if !clean_title.is_empty() {
+    if let Ok(tl) = client.search_lyrics(clean_title).await {
+      if let Some(hit) = try_candidate(tl) {
+        return Some(hit);
       }
     }
   }
 
-  if let Some(mut tl) = timeline {
-    tl.ensure_romanization();
+  if !raw_artist.is_empty() && !raw_title.is_empty() {
+    if let Ok(tl) = client.search_lyrics(&format!("{} {}", raw_artist, raw_title)).await {
+      if let Some(hit) = try_candidate(tl) {
+        return Some(hit);
+      }
+    }
+  }
+
+  if !raw_title.is_empty() && raw_title != clean_title {
+    if let Ok(tl) = client.search_lyrics(raw_title).await {
+      if let Some(hit) = try_candidate(tl) {
+        return Some(hit);
+      }
+    }
+  }
+
+  best_static
+}
+
+async fn publish_lyrics_if_better(
+  app: &Arc<Mutex<App>>,
+  track_key: &str,
+  isrc: Option<&str>,
+  mut tl: crate::lyrics::KaraokeTimeline,
+  announce_upgrade: bool,
+) -> bool {
+  tl.ensure_romanization();
+  let new_rank = tl.sync_type.rank();
+  let prov = tl.provider.clone();
+  let tier = tl.sync_type.tier_label();
+
+  let (upgraded, prev_rank) = {
+    let mut guard = app.lock().await;
+    let still_same = extract_active_lyrics_context(&guard)
+      .is_some_and(|c| lyrics_track_key(&c.title, &c.artist) == track_key);
+    if !still_same {
+      return false;
+    }
+    let prev = guard
+      .view
+      .active_karaoke_timeline
+      .as_ref()
+      .map(|t| t.sync_type.rank())
+      .unwrap_or(0);
+    if new_rank <= prev {
+      return false;
+    }
+    let ok = guard.upgrade_karaoke_timeline(tl.clone());
+    if ok && announce_upgrade && prev > 0 {
+      guard.set_status_message(format!("Lyrics upgraded: {prov} ({tier})"), 3);
+    }
+    (ok, prev)
+  };
+
+  if upgraded {
     if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
       let json = serde_json::to_string(&tl).unwrap_or_default();
       let entry = crate::sources::lossless_relay::db::LyricsEntry {
-        source_track_id: track_key,
-        isrc: None,
-        provider: tl.provider.clone(),
+        source_track_id: track_key.to_string(),
+        isrc: isrc.map(str::to_string),
+        provider: prov,
         sync_type: match tl.sync_type {
           crate::lyrics::SyncType::Syllable => "SYLLABLE".into(),
           crate::lyrics::SyncType::Line => "LINE".into(),
@@ -1917,17 +2748,231 @@ pub(crate) async fn refetch_active_karaoke_lyrics(
       };
       db.upsert_lyrics(&entry).ok();
     }
+    let _ = prev_rank;
+  }
 
-    let lines: Vec<(u128, String)> = tl.lines.iter().map(|l| (l.start_time_ms as u128, l.text.clone())).collect();
-    let count = tl.lines.len();
-    let prov = tl.provider.clone();
+  upgraded
+}
+
+pub(crate) async fn refetch_active_karaoke_lyrics(
+  app: Arc<Mutex<App>>,
+  force: bool,
+) {
+  let (
+    ActiveLyricsContext {
+      title,
+      artist,
+      duration_ms,
+      isrc,
+      spotify_id,
+      youtube_id,
+      provider_idx,
+    },
+    mut current_rank,
+  ) = {
     let mut guard = app.lock().await;
-    guard.view.active_karaoke_timeline = Some(tl);
-    guard.set_lyrics(crate::core::app::LyricsStatus::Found, Some(lines), true);
-    guard.set_status_message(format!("Lyrics loaded from {} ({} lines) (Auto)", prov, count), 4);
+    let Some(ctx) = extract_active_lyrics_context(&guard) else {
+      return;
+    };
+    if force {
+      guard.begin_lyrics_loading();
+    }
+    let rank = if force {
+      0
+    } else {
+      guard
+        .view
+        .active_karaoke_timeline
+        .as_ref()
+        .map(|tl| tl.sync_type.rank())
+        .unwrap_or(0)
+    };
+    (ctx, rank)
+  };
+
+  let (clean_artist, clean_title) =
+    crate::sources::lossless_relay::youtube_importer::clean_youtube_title(&title, Some(&artist));
+  let dur_sec = if duration_ms > 0 {
+    Some((duration_ms / 1000) as i64)
   } else {
-    let mut guard = app.lock().await;
-    guard.set_status_message(format!("No lyrics found for '{}' by '{}'", clean_title, clean_artist), 4);
+    None
+  };
+  let track_key = format!(
+    "{}:{}",
+    clean_artist.to_lowercase(),
+    clean_title.to_lowercase()
+  );
+
+  // 1. Instant SQLite cache check when not forcing. If already Syllable/TTML, stop;
+  //    otherwise display immediately and continue asynchronously to check TTML upgrades.
+  if !force {
+    if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
+      if let Ok(Some(entry)) = db.get_lyrics(&track_key) {
+        if let Ok(mut tl) =
+          serde_json::from_str::<crate::lyrics::KaraokeTimeline>(&entry.timeline_json)
+        {
+          tl.ensure_romanization();
+          let rank = tl.sync_type.rank();
+          {
+            let mut guard = app.lock().await;
+            let still_same = extract_active_lyrics_context(&guard)
+              .is_some_and(|c| lyrics_track_key(&c.title, &c.artist) == track_key);
+            if !still_same {
+              return;
+            }
+            guard.upgrade_karaoke_timeline(tl);
+          }
+          if rank >= crate::lyrics::SyncType::Syllable.rank() {
+            return;
+          }
+          current_rank = current_rank.max(rank);
+        }
+      }
+    }
+  }
+
+  // 2. Fetch according to explicit provider (when forced) or concurrent Auto hierarchy.
+  match provider_idx {
+    1 if force => {
+      // Embedded TTML / LRC inside active local or cached audio file, else AMLL TTML.
+      let active_path = {
+        let guard = app.lock().await;
+        #[cfg(feature = "local-files")]
+        let local_p = guard
+          .local_playback
+          .as_ref()
+          .and_then(|l| l.queue.get(l.index))
+          .and_then(|u| url::Url::parse(u).ok().and_then(|url| url.to_file_path().ok()));
+        #[cfg(not(feature = "local-files"))]
+        let local_p: Option<std::path::PathBuf> = None;
+        local_p.or_else(|| guard.youtube_playback.as_ref().map(|yt| yt.audio_path.clone()))
+      };
+      let embedded = active_path.as_deref().and_then(read_embedded_lyrics_timeline);
+      if let Some(tl) = embedded {
+        publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, false).await;
+      } else if let Ok(tl) = crate::lyrics::ttml_sources::AmllTtmlClient::default()
+        .fetch_ttml(&clean_title, &clean_artist, isrc.as_deref(), spotify_id.as_deref())
+        .await
+      {
+        publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, false).await;
+      }
+    }
+    2 if force => {
+      if let Ok(tl) = crate::lyrics::ttml_sources::LastwaveLyricsClient::default()
+        .fetch_lyrics(
+          &clean_title,
+          &clean_artist,
+          dur_sec,
+          isrc.as_deref(),
+          spotify_id.as_deref(),
+          youtube_id.as_deref(),
+        )
+        .await
+      {
+        publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, false).await;
+      }
+    }
+    3 if force => {
+      if let Ok(tl) = crate::lyrics::ttml_sources::AmllTtmlClient::default()
+        .fetch_ttml(&clean_title, &clean_artist, isrc.as_deref(), spotify_id.as_deref())
+        .await
+      {
+        publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, false).await;
+      }
+    }
+    4 if force => {
+      if let Some(tl) =
+        try_fetch_lrclib(&clean_artist, &clean_title, &artist, &title, dur_sec).await
+      {
+        if tl.sync_type != crate::lyrics::SyncType::Unsynced {
+          publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, false).await;
+        }
+      }
+    }
+    5 if force => {
+      if let Some(mut tl) =
+        try_fetch_lrclib(&clean_artist, &clean_title, &artist, &title, dur_sec).await
+      {
+        tl.sync_type = crate::lyrics::SyncType::Unsynced;
+        for line in &mut tl.lines {
+          line.words.clear();
+        }
+        publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, false).await;
+      }
+    }
+    _ => {
+      // Run fast LRCLIB (Sync/Static) concurrently with TTML sources (Lastwave/AMLL/Spicy).
+      // publish_lyrics_if_better only upgrades rank, so whichever returns first displays immediately
+      // and TTML upgrades seamlessly without ever downgrading.
+      let need_lrclib = force || current_rank < crate::lyrics::SyncType::Line.rank();
+      let fast_lrclib_fut = async {
+        if !need_lrclib {
+          return;
+        }
+        if let Some(tl) =
+          try_fetch_lrclib(&clean_artist, &clean_title, &artist, &title, dur_sec).await
+        {
+          publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, false).await;
+        }
+      };
+
+      let ttml_tier_fut = async {
+        // Tier 1a: Lastwave Lyrics API (clashgram.org)
+        if let Ok(tl) = crate::lyrics::ttml_sources::LastwaveLyricsClient::default()
+          .fetch_lyrics(
+            &clean_title,
+            &clean_artist,
+            dur_sec,
+            isrc.as_deref(),
+            spotify_id.as_deref(),
+            youtube_id.as_deref(),
+          )
+          .await
+        {
+          let is_syl = tl.sync_type == crate::lyrics::SyncType::Syllable;
+          publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, true).await;
+          if is_syl {
+            return;
+          }
+        }
+
+        // Tier 1b: AMLL TTML DB
+        if let Ok(tl) = crate::lyrics::ttml_sources::AmllTtmlClient::default()
+          .fetch_ttml(&clean_title, &clean_artist, isrc.as_deref(), spotify_id.as_deref())
+          .await
+        {
+          let is_syl = tl.sync_type == crate::lyrics::SyncType::Syllable;
+          publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, true).await;
+          if is_syl {
+            return;
+          }
+        }
+
+        // Tier 1c: Spicy Lyrics (if API key configured)
+        let spicy = crate::lyrics::ttml_sources::SpicyLyricsClient::default();
+        if spicy.has_key() {
+          if let Ok(tl) = spicy
+            .fetch_lyrics(spotify_id.as_deref(), isrc.as_deref())
+            .await
+          {
+            publish_lyrics_if_better(&app, &track_key, isrc.as_deref(), tl, true).await;
+          }
+        }
+      };
+
+      tokio::join!(fast_lrclib_fut, ttml_tier_fut);
+    }
+  }
+
+  // 3. Explicit NotFound state if nothing arrived for the still-playing track.
+  let mut guard = app.lock().await;
+  let still_same = extract_active_lyrics_context(&guard)
+    .is_some_and(|c| lyrics_track_key(&c.title, &c.artist) == track_key);
+  if still_same && guard.view.active_karaoke_timeline.is_none() {
+    guard.set_lyrics_not_found();
+    if force {
+      guard.set_status_message(format!("No lyrics: {clean_title}"), 3);
+    }
   }
 }
 
@@ -2224,7 +3269,12 @@ mod tests {
     assert!(!route_youtube_event(&app, &IoEvent::NextTrack).await);
     assert!(!route_youtube_event(&app, &IoEvent::Seek(1000)).await);
     assert!(!route_youtube_event(&app, &IoEvent::StartPlayback(None, None, None)).await);
-    // A Spotify start falls through (and there is nothing to tear down).
+    // A Spotify start falls through when Spotify is the active connected source.
+    {
+      let mut guard = app.lock().await;
+      guard.spotify_connected = true;
+      guard.active_source = Source::Spotify;
+    }
     assert!(
       !route_youtube_event(
         &app,
@@ -2487,6 +3537,11 @@ mod tests {
     }
 
     // A foreign (Spotify) start tears the session down and falls through.
+    {
+      let mut guard = app.lock().await;
+      guard.spotify_connected = true;
+      guard.active_source = Source::Spotify;
+    }
     assert!(
       !route_youtube_event(
         &app,
@@ -2499,5 +3554,145 @@ mod tests {
       app.lock().await.youtube_playback.is_none(),
       "a foreign start must tear down the YouTube session (device handoff)"
     );
+  }
+
+  #[test]
+  fn should_route_spotify_playback_requires_spotify_source() {
+    let mut app = App::default();
+    app.spotify_connected = true;
+
+    app.active_source = Source::YouTube;
+    assert!(
+      !should_route_spotify_playback(&app),
+      "Spotify tracks in YouTube mode must play via yt-dlp"
+    );
+
+    app.active_source = Source::LosslessRelay;
+    assert!(!should_route_spotify_playback(&app));
+
+    app.active_source = Source::Spotify;
+    assert!(should_route_spotify_playback(&app));
+
+    app.track_table.context = Some(crate::core::app::TrackTableContext::YouTubePlaylist);
+    assert!(!should_route_spotify_playback(&app));
+  }
+
+  #[test]
+  fn normalize_isrc_query_accepts_valid_codes_only() {
+    assert_eq!(
+      normalize_isrc_query(Some("  usrc17607839 ")),
+      Some("USRC17607839".to_string())
+    );
+    assert_eq!(
+      normalize_isrc_query(Some("GB-AYE-06-01498")),
+      Some("GB-AYE-06-01498".to_string())
+    );
+    assert_eq!(normalize_isrc_query(Some("")), None);
+    assert_eq!(normalize_isrc_query(Some("short")), None);
+    assert_eq!(normalize_isrc_query(Some("bad isrc!")), None);
+    assert_eq!(normalize_isrc_query(None), None);
+  }
+
+  #[test]
+  fn is_non_music_or_variant_guards_against_mixups() {
+    assert!(!is_non_music_or_variant("Get Lucky", "Daft Punk", 248_000));
+    assert!(is_non_music_or_variant("Get Lucky (Remix)", "Daft Punk", 248_000));
+    assert!(is_non_music_or_variant("Plug in Baby Live at Wembley", "Muse", 230_000));
+    assert!(is_non_music_or_variant("Song (Slowed + Reverb)", "Artist", 210_000));
+    assert!(is_non_music_or_variant("Rust Podcast Ep 42", "Host", 1_800_000));
+    assert!(is_non_music_or_variant("Clean Title", "Artist", 601_000));
+  }
+
+  #[test]
+  fn cycle_lyric_provider_wraps_all_six_options() {
+    let mut app = App::default();
+    assert_eq!(crate::core::app::LYRIC_PROVIDERS.len(), 6);
+    assert_eq!(app.view.karaoke_provider_index, 0);
+    for expected in 1..6 {
+      app.cycle_lyric_provider();
+      assert_eq!(app.view.karaoke_provider_index, expected);
+    }
+    app.cycle_lyric_provider();
+    assert_eq!(app.view.karaoke_provider_index, 0);
+  }
+
+  #[test]
+  fn aurora_runaway_rejects_unrelated_indian_song_and_wrong_artist() {
+    let artists = vec!["AURORA".to_string()];
+    // Actual poisoned match found in live DB: Ammy Virk — Chann Sitare (187s)
+    assert_eq!(
+      score_youtube_candidate(
+        "Runaway",
+        &artists,
+        248_826,
+        "Chann Sitare (From \"Oye Makhna\")",
+        "Ammy Virk",
+        187_000,
+        true,
+      ),
+      None
+    );
+    // Same title, wrong artist
+    assert_eq!(
+      score_youtube_candidate(
+        "Runaway",
+        &artists,
+        248_826,
+        "Runaway",
+        "Kanye West",
+        548_000,
+        true,
+      ),
+      None
+    );
+    // Studio AURORA track beats slowed+reverb and live variants
+    let studio = score_youtube_candidate(
+      "Runaway",
+      &artists,
+      248_826,
+      "Runaway (Official Audio)",
+      "AURORA - Topic",
+      249_000,
+      true,
+    )
+    .expect("studio AURORA track must pass");
+    let slowed = score_youtube_candidate(
+      "Runaway",
+      &artists,
+      248_826,
+      "Runaway (Slowed + Reverb)",
+      "AURORA",
+      275_000,
+      true,
+    )
+    .expect("slowed variant gets penalized");
+    let live = score_youtube_candidate(
+      "Runaway",
+      &artists,
+      248_826,
+      "Runaway (Live at Nidarosdomen)",
+      "AURORA",
+      255_000,
+      true,
+    )
+    .expect("live variant gets penalized");
+    assert!(studio > slowed && studio > live);
+    assert!(studio >= 20);
+    assert!(slowed < 20 && live < 20);
+  }
+
+  #[test]
+  fn unicode_titles_match_cleanly() {
+    let jp_artists = vec!["YOASOBI".to_string()];
+    let score = score_youtube_candidate(
+      "夜に駆ける",
+      &jp_artists,
+      261_000,
+      "夜に駆ける (Official Music Video)",
+      "YOASOBI - Topic",
+      261_000,
+      true,
+    );
+    assert!(score.is_some_and(|s| s >= 100));
   }
 }

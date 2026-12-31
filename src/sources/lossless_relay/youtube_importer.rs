@@ -140,7 +140,8 @@ pub fn clean_youtube_title(raw_title: &str, uploader: Option<&str>) -> (String, 
     // 1. Strip common noise tags in any brackets: (), [], 【】, （）, ［］, 《》, 〔〕
     let noise_patterns = [
         r"(?i)\s*[\[(【（［《〔]\s*(official\s*(music\s*)?video|official\s*audio|official\s*hd\s*video|official\s*4k\s*(remaster|video)?|lyric\s*video|official\s*lyric\s*video|mv|pv|hd|4k|visualizer|audio|lyrics?|performance\s*video|dance\s*practice|dance\s*video|special\s*video|teaser|explicit|clean|remastered|4k\s*remaster|music\s*video|公式|歌詞|clip|side\s*[a-z0-9]+|ver\.|version)\s*[\])】）］》〕]",
-        r"(?i)\s*\b(ft\.|feat\.)\s+[^(\[\-【（]+",
+        r"(?i)\s*[\[(【（]\s*(?:ft\.|feat\.|featuring)\s+[^)\]】）]+[\])】）]",
+        r"(?i)\s*\b(?:ft\.|feat\.|featuring)\s+[^(\[\-【（)\]]+",
     ];
 
     for pat in &noise_patterns {
@@ -1658,5 +1659,13 @@ mod tests {
 
         let contents = find_playlist_panel_contents(&fake_json).expect("contents should be found");
         assert_eq!(contents.len(), 2);
+    }
+
+    #[test]
+    fn clean_youtube_title_strips_feat_parens_cleanly() {
+        let (_, title) = clean_youtube_title("Hurricane (feat. The Weeknd & Lil Baby)", Some("Kanye West"));
+        assert_eq!(title, "Hurricane");
+        let (_, title2) = clean_youtube_title("Song Title (Official Audio)", Some("Artist - Topic"));
+        assert_eq!(title2, "Song Title");
     }
 }

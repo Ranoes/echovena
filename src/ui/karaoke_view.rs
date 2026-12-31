@@ -259,11 +259,7 @@ pub fn draw_karaoke_stage_view(f: &mut Frame<'_>, app: &App) {
             let art_rect = crate::tui::layout::center_rect_within(bounds, Rect::new(0, 0, art_w, art_h));
             let placeholder = vec![
                 Line::from(""),
-                Line::from(Span::styled("┌───────────────────┐", Style::default().fg(theme.inactive.into()))),
-                Line::from(Span::styled("│   ♫  EchoVena  ♫  │", Style::default().fg(theme.selected.into()))),
-                Line::from(Span::styled("│   ●───────────●   │", Style::default().fg(theme.hint.into()))),
-                Line::from(Span::styled("│     ALBUM ART     │", Style::default().fg(theme.text.into()))),
-                Line::from(Span::styled("└───────────────────┘", Style::default().fg(theme.inactive.into()))),
+                Line::from(Span::styled("No artwork", Style::default().fg(theme.inactive.into()))),
             ];
             f.render_widget(Paragraph::new(placeholder).alignment(Alignment::Center), art_rect);
         }
@@ -275,7 +271,7 @@ pub fn draw_karaoke_stage_view(f: &mut Frame<'_>, app: &App) {
         let art_rect = crate::tui::layout::center_rect_within(bounds, Rect::new(0, 0, art_w, art_h));
         let placeholder = vec![
             Line::from(""),
-            Line::from(Span::styled("♪ ♫ [EchoVena HD Art] ♫ ♪", Style::default().fg(theme.selected.into()))),
+            Line::from(Span::styled("No artwork", Style::default().fg(theme.inactive.into()))),
         ];
         f.render_widget(Paragraph::new(placeholder).alignment(Alignment::Center), art_rect);
     }
@@ -372,14 +368,13 @@ pub fn draw_karaoke_stage_view(f: &mut Frame<'_>, app: &App) {
         let mins = n_dur / 60;
         let secs = n_dur % 60;
         Line::from(vec![
-            Span::styled(" ⏭  ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)),
+            Span::styled(" Next  ", Style::default().fg(theme.inactive.into())),
             Span::styled(format!("{} — {} ", n_title, n_artist), Style::default().fg(theme.text.into())),
             Span::styled(format!("[{:02}:{:02}]", mins, secs), Style::default().fg(theme.inactive.into())),
         ])
     } else {
         Line::from(vec![
-            Span::styled(" ⏭  ", Style::default().fg(theme.inactive.into())),
-            Span::styled("[Auto-Play Radio] Discovering similar track...", Style::default().fg(theme.inactive.into()).add_modifier(Modifier::ITALIC)),
+            Span::styled(" Queue empty", Style::default().fg(theme.inactive.into())),
         ])
     };
     f.render_widget(Paragraph::new(next_line).alignment(Alignment::Left), next_inner);

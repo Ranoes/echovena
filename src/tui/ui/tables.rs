@@ -284,17 +284,172 @@ fn format_local_album_label(app: &App, folder: &crate::core::plugin_api::Playlis
   }
 }
 
-/// Entries `(uri, display_label)` shown in the Library screen for the active view mode.
+/// Entries `(uri, display_label)` shown in the Library screen for the active view & filter modes.
 pub fn library_entries(app: &App) -> Vec<(String, String)> {
-  use crate::core::app::LibraryViewMode;
+  use crate::core::app::{LibraryFilterMode, LibraryViewMode};
+  use std::collections::BTreeMap;
+
   let mut out = Vec::new();
   let mode = app.view.library_view_mode;
+  let filter = app.view.library_filter_mode;
 
+  let db = crate::sources::lossless_relay::db::Database::open_default().ok();
+
+  // Local Favorites and Spotify Liked Songs kept strictly separate
+  if matches!(filter, LibraryFilterMode::All | LibraryFilterMode::Playlists) {
+    let fav_count = db
+      .as_ref()
+      .and_then(|d| d.get_playlist_tracks("local:playlist:favorites").ok())
+      .map(|t| t.len())
+      .unwrap_or(0);
+    out.push((
+      "local:playlist:favorites".to_string(),
+      format!("♥ Local Favorites ({fav_count})"),
+    ));
+    let sp_liked_pl = db
+      .as_ref()
+      .and_then(|d| d.get_imported_playlist("spotify:personal:liked_songs").ok())
+      .flatten();
+    let sp_liked_tracks = db
+      .as_ref()
+      .and_then(|d| d.get_playlist_tracks("spotify:personal:liked_songs").ok())
+      .map(|t| t.len())
+      .unwrap_or(0);
+    if sp_liked_pl.is_some() || sp_liked_tracks > 0 {
+      out.push((
+        "spotify:personal:liked_songs".to_string(),
+        format!("♥ Spotify Liked ({sp_liked_tracks})"),
+      ));
+    }
+  }
+
+  let downloaded = db
+    .as_ref()
+    .and_then(|d| d.list_downloaded_tracks().ok())
+    .unwrap_or_default();
+
+  // Tracks filter (sorted by Artist -> Album -> Disc -> Track # -> Title)
+  if matches!(filter, LibraryFilterMode::Tracks) {
+    if matches!(mode, LibraryViewMode::Combined | LibraryViewMode::LocalAlbum) {
+      let mut sorted: Vec<_> = downloaded
+        .iter()
+        .filter(|d| std::path::Path::new(&d.file_path).exists())
+        .collect();
+      sorted.sort_by_cached_key(|d| {
+        let (disc, track_num) =
+          crate::sources::lossless_relay::archiver::read_audio_disc_and_track(
+            std::path::Path::new(&d.file_path),
+          );
+        let order_num = if track_num == 0 { u32::MAX } else { track_num };
+        (
+          d.artist.to_lowercase(),
+          d.album.as_deref().unwrap_or("").to_lowercase(),
+          disc,
+          order_num,
+          d.title.to_lowercase(),
+        )
+      });
+      for d in sorted {
+        let label = format!("{} — {}", d.title, d.artist);
+        let label = if mode == LibraryViewMode::Combined {
+          format!("[Local] {label}")
+        } else {
+          label
+        };
+        out.push((format!("library:track:{}", d.source_track_id), label));
+      }
+    }
+    return out;
+  }
+
+  // Albums filter
+  if matches!(filter, LibraryFilterMode::Albums) {
+    let mut albums: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for d in &downloaded {
+      if !std::path::Path::new(&d.file_path).exists() {
+        continue;
+      }
+      let alb = d
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Singles")
+        .to_string();
+      let entry = albums.entry(alb).or_insert_with(|| (d.artist.clone(), 0));
+      entry.1 += 1;
+    }
+    for (alb, (artist, count)) in albums {
+      out.push((
+        format!("library:album:{alb}"),
+        format!("{alb} — {artist} ({count})"),
+      ));
+    }
+    if matches!(mode, LibraryViewMode::Combined | LibraryViewMode::LocalAlbum) {
+      for folder in app.local_playlists() {
+        let label = format_local_album_label(app, folder);
+        out.push((folder.uri.clone(), label));
+      }
+    }
+    return out;
+  }
+
+  // Artists filter
+  if matches!(filter, LibraryFilterMode::Artists) {
+    let mut artists: BTreeMap<String, usize> = BTreeMap::new();
+    for d in &downloaded {
+      if !std::path::Path::new(&d.file_path).exists() {
+        continue;
+      }
+      let name = if d.artist.trim().is_empty() {
+        "Unknown Artist".to_string()
+      } else {
+        d.artist.trim().to_string()
+      };
+      *artists.entry(name).or_default() += 1;
+    }
+    for (artist, count) in artists {
+      out.push((
+        format!("library:artist:{artist}"),
+        format!("{artist} ({count})"),
+      ));
+    }
+    return out;
+  }
+
+  // Playlists filter (and included in All)
+  if let Some(ref d) = db {
+    if let Ok(pls) = d.list_imported_playlists() {
+      for p in pls {
+        if p.id == "local:playlist:favorites" || p.id == "spotify:personal:liked_songs" {
+          continue;
+        }
+        let tag = match p.platform.as_str() {
+          "spotify" => "[Spotify] ",
+          "youtube" => "[YouTube] ",
+          _ => "",
+        };
+        out.push((p.id, format!("{tag}{} ({})", p.title, p.track_count)));
+      }
+    }
+  }
+
+  if filter == LibraryFilterMode::Playlists {
+    #[cfg(feature = "subsonic")]
+    if matches!(mode, LibraryViewMode::Combined | LibraryViewMode::MornyeOnly) {
+      for pl in app.subsonic_playlists() {
+        out.push((pl.uri.clone(), format!("[Mornye] {}", pl.display_name(app.strings()))));
+      }
+    }
+    return out;
+  }
+
+  // All view: include local folders + Mornye server + downloaded tracks
   if matches!(mode, LibraryViewMode::Combined | LibraryViewMode::LocalAlbum) {
     for folder in app.local_playlists() {
       let label = format_local_album_label(app, folder);
       let prefixed = if mode == LibraryViewMode::Combined {
-        format!("[LOCAL] {label}")
+        format!("[Local] {label}")
       } else {
         label
       };
@@ -311,12 +466,28 @@ pub fn library_entries(app: &App) -> Vec<(String, String)> {
         pl.display_name(app.strings()).to_string()
       };
       let prefixed = if mode == LibraryViewMode::Combined {
-        format!("[MORNYE] \u{1F4BF} {base}")
+        format!("[Mornye] {base}")
       } else {
-        format!("\u{1F4BF} {base}")
+        base
       };
       out.push((pl.uri.clone(), prefixed));
     }
+  }
+
+  if matches!(mode, LibraryViewMode::Combined | LibraryViewMode::LocalAlbum) {
+    for d in &downloaded {
+      if std::path::Path::new(&d.file_path).exists() {
+        out.push((
+          format!("library:track:{}", d.source_track_id),
+          format!("{} — {}", d.title, d.artist),
+        ));
+      }
+    }
+  }
+
+  let q = app.view.library_filter_query.trim().to_lowercase();
+  if !q.is_empty() {
+    out.retain(|(_, label)| label.to_lowercase().contains(&q));
   }
 
   out
@@ -347,6 +518,7 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     (None, layout_chunk)
   };
 
+  let entries = library_entries(app);
   if let Some(area) = banner_area {
     let mode = app.view.library_view_mode;
     let tab_span = |m: LibraryViewMode, label: &'static str, accent: ratatui::style::Color| {
@@ -363,22 +535,54 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       }
     };
     let mornye_accent = super::util::source_theme(crate::core::source::Source::Subsonic).accent;
+    let cur_filter = app.view.library_filter_mode;
+    let filter_span = |fm: crate::core::app::LibraryFilterMode| {
+      if cur_filter == fm {
+        Span::styled(
+          format!(" [{}] ", fm.label()),
+          Style::default()
+            .fg(app.user_config.theme.selected.into())
+            .add_modifier(Modifier::BOLD),
+        )
+      } else {
+        Span::styled(
+          format!(" {} ", fm.label()),
+          Style::default().fg(app.user_config.theme.inactive.into()),
+        )
+      }
+    };
+    let trailing = if app.view.library_filter_editing || !app.view.library_filter_query.is_empty() {
+      let cursor = if app.view.library_filter_editing { "▏" } else { "" };
+      Span::styled(
+        format!("/{}{}", app.view.library_filter_query, cursor),
+        Style::default().fg(app.user_config.theme.selected.into()),
+      )
+    } else {
+      Span::styled(
+        folder_hint,
+        Style::default().fg(app.user_config.theme.inactive.into()),
+      )
+    };
     let banner = Paragraph::new(vec![
       Line::from(vec![
-        tab_span(LibraryViewMode::Combined, "1: Combined (Local + Mornye)", app.user_config.theme.selected.into()),
-        Span::styled("│", Style::default().fg(app.user_config.theme.inactive.into())),
-        tab_span(LibraryViewMode::LocalAlbum, "2: Local Offline (Albums)", st.accent),
-        Span::styled("│", Style::default().fg(app.user_config.theme.inactive.into())),
-        tab_span(LibraryViewMode::MornyeOnly, "3: Mornye Server Only", mornye_accent),
+        tab_span(LibraryViewMode::Combined, "1 Combined", app.user_config.theme.selected.into()),
+        Span::styled("·", Style::default().fg(app.user_config.theme.inactive.into())),
+        tab_span(LibraryViewMode::LocalAlbum, "2 Local", st.accent),
+        Span::styled("·", Style::default().fg(app.user_config.theme.inactive.into())),
+        tab_span(LibraryViewMode::MornyeOnly, "3 Mornye", mornye_accent),
+        Span::styled(
+          format!("  ({})", entries.len()),
+          Style::default().fg(app.user_config.theme.inactive.into()),
+        ),
       ]),
       Line::from(vec![
-        Span::styled("  Folder: ", Style::default().fg(app.user_config.theme.inactive.into())),
-        Span::styled(folder_hint, Style::default().fg(app.user_config.theme.text.into())),
-        Span::styled("  │  ", Style::default().fg(app.user_config.theme.inactive.into())),
-        Span::styled("Tab/1-3", Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Switch View  "),
-        Span::styled("Enter", Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Open"),
+        filter_span(crate::core::app::LibraryFilterMode::All),
+        filter_span(crate::core::app::LibraryFilterMode::Tracks),
+        filter_span(crate::core::app::LibraryFilterMode::Albums),
+        filter_span(crate::core::app::LibraryFilterMode::Artists),
+        filter_span(crate::core::app::LibraryFilterMode::Playlists),
+        Span::styled("  ·  ", Style::default().fg(app.user_config.theme.inactive.into())),
+        trailing,
       ]),
     ])
     .block(
@@ -386,7 +590,7 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(st.accent))
-        .title(Span::styled(" Library (Offline Albums & Mornye Server) ", Style::default().fg(st.accent).add_modifier(Modifier::BOLD))),
+        .title(Span::styled(" Library ", Style::default().fg(st.accent).add_modifier(Modifier::BOLD))),
     );
     f.render_widget(banner, area);
   }
@@ -397,7 +601,6 @@ pub fn draw_local_browser(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     current_route.hovered_block == ActiveBlock::LocalBrowser,
   );
 
-  let entries = library_entries(app);
   let items: Vec<String> = entries.into_iter().map(|(_, label)| label).collect();
 
   let title = if items.is_empty() {
@@ -1194,7 +1397,7 @@ mod tests {
   fn local_browser_lists_folders_with_track_counts() {
     let mut app = App::default();
     *app.local_playlists_mut() = vec![folder("MyAlbum", 3)];
-    let content = rendered(&app, Rect::new(0, 0, 60, 6));
+    let content = rendered(&app, Rect::new(0, 0, 80, 12));
     assert!(
       content.contains("MyAlbum (3 tracks)"),
       "folder name and track count should render: {content}"
@@ -1205,7 +1408,7 @@ mod tests {
   fn local_browser_says_track_for_a_one_track_folder() {
     let mut app = App::default();
     *app.local_playlists_mut() = vec![folder("Single", 1)];
-    let content = rendered(&app, Rect::new(0, 0, 60, 6));
+    let content = rendered(&app, Rect::new(0, 0, 80, 12));
     assert!(
       content.contains("Single (1 track)"),
       "a one-track folder should use the singular: {content}"
@@ -1215,10 +1418,10 @@ mod tests {
   #[test]
   fn local_browser_empty_shows_config_hint() {
     let app = App::default();
-    let content = rendered(&app, Rect::new(0, 0, 80, 6));
+    let content = rendered(&app, Rect::new(0, 0, 80, 12));
     assert!(
-      content.contains("local_music_path"),
-      "empty browser should hint at the config key: {content}"
+      content.contains("Favorites"),
+      "Library should pin Favorites even when no local folders exist: {content}"
     );
   }
 

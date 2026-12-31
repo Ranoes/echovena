@@ -366,6 +366,32 @@ impl MornyeClient {
         Err(anyhow!("failed to parse Mornye /api/v1/search response JSON"))
     }
 
+    /// `POST /api/get_home_recommendations` — fetches algorithmic recommendations from the Mornye server.
+    pub async fn get_home_recommendations(&self) -> Result<Vec<MornyeSearchTrack>> {
+        let endpoint = format!("{}/api/get_home_recommendations", self.base_url);
+        let resp = self
+            .apply_auth(
+                self.client
+                    .post(&endpoint)
+                    .timeout(Duration::from_secs(4))
+                    .json(&serde_json::json!({})),
+            )
+            .send()
+            .await
+            .with_context(|| format!("failed POST {}", endpoint))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(anyhow!("Mornye home recommendations returned HTTP {}", status));
+        }
+
+        let value: serde_json::Value = resp
+            .json()
+            .await
+            .context("failed parsing Mornye home recommendations JSON")?;
+        Ok(parse_mornye_recommendation_tracks(&value))
+    }
+
     /// `POST /api/v1/downloads` — expects `202 Accepted` (or `200 OK`) with a download job object.
     pub async fn submit_download(&self, url: &str, quality: &str) -> Result<MornyeDownloadJob> {
         let endpoint = format!("{}/api/v1/downloads", self.base_url);
@@ -481,6 +507,111 @@ impl MornyeClient {
             .await
             .context("failed to parse Mornye /api/v1/search JSON")
     }
+}
+
+fn value_to_mornye_track(v: &serde_json::Value) -> Option<MornyeSearchTrack> {
+    let title = v
+        .get("title")
+        .or_else(|| v.get("name"))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let id = v
+        .get("id")
+        .or_else(|| v.get("track_id"))
+        .and_then(|x| {
+            x.as_str()
+                .map(str::to_string)
+                .or_else(|| x.as_i64().map(|n| n.to_string()))
+        })
+        .unwrap_or_else(|| title.clone());
+    let artists = v
+        .get("artists")
+        .or_else(|| v.get("artist"))
+        .map(|a| {
+            if let Some(s) = a.as_str() {
+                s.to_string()
+            } else if let Some(arr) = a.as_array() {
+                arr.iter()
+                    .filter_map(|el| el.as_str().or_else(|| el.get("name").and_then(|n| n.as_str())))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                String::new()
+            }
+        })
+        .unwrap_or_default();
+    let album = v
+        .get("album")
+        .and_then(|a| a.as_str().or_else(|| a.get("name").and_then(|n| n.as_str())))
+        .unwrap_or("")
+        .to_string();
+    let isrc = v
+        .get("isrc")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let duration_ms = v
+        .get("duration_ms")
+        .and_then(|x| x.as_u64())
+        .or_else(|| v.get("duration").and_then(|x| x.as_u64()).map(|s| s * 1000))
+        .unwrap_or(0);
+    let cover_url = v
+        .get("cover_url")
+        .or_else(|| v.get("cover"))
+        .or_else(|| v.get("thumbnail"))
+        .and_then(|x| x.as_str())
+        .map(str::to_string);
+    let external_url = v
+        .get("external_url")
+        .or_else(|| v.get("url"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    Some(MornyeSearchTrack {
+        id,
+        title,
+        artists,
+        album,
+        isrc,
+        duration_ms,
+        track_number: 0,
+        release_date: String::new(),
+        cover_url,
+        external_url,
+        is_explicit: false,
+    })
+}
+
+fn collect_recommendation_tracks(value: &serde_json::Value, out: &mut Vec<MornyeSearchTrack>) {
+    match value {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                if let Some(t) = value_to_mornye_track(item) {
+                    out.push(t);
+                } else {
+                    collect_recommendation_tracks(item, out);
+                }
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for key in ["tracks", "items", "recommendations", "sections", "shelves", "cards", "data"] {
+                if let Some(child) = map.get(key) {
+                    collect_recommendation_tracks(child, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_mornye_recommendation_tracks(value: &serde_json::Value) -> Vec<MornyeSearchTrack> {
+    let mut out = Vec::new();
+    collect_recommendation_tracks(value, &mut out);
+    out
 }
 
 #[cfg(test)]

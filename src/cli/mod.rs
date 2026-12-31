@@ -21,4 +21,6 @@ pub use self::sync::{sync_args, sync_subcommand};
 use cli_app::CliApp;
 pub use handle::handle_matches;
 #[cfg(feature = "self-update")]
-pub use update::{check_for_update, install_update_silent, UpdateOutcome};
+pub use update::{
+  check_for_update, check_for_update_silent, dismiss_update_version, UpdateInfo,
+};

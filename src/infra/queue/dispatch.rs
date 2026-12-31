@@ -790,15 +790,35 @@ async fn finish_decoded_fetch(
   if guard.queue_slot_desired_playing {
     player.resume();
   }
-  if let Some(QueueNowPlaying::Decoded(d)) = guard.queue_now.as_mut() {
+  let lyrics_meta = if let Some(QueueNowPlaying::Decoded(d)) = guard.queue_now.as_mut() {
     d.tempfile = Some(tmp);
     d.quality = quality;
     d.advancing = false;
-  }
+    Some((
+      d.track.name.clone(),
+      d.track.artists.join(", "),
+      d.track.duration_ms,
+    ))
+  } else {
+    None
+  };
+  guard.begin_lyrics_loading();
   {
     let strings = guard.strings();
     guard.set_status_message(strings.status.infra.queue_playing(track_name), 4)
   };
+  drop(guard);
+  #[cfg(all(feature = "youtube", not(test)))]
+  if let Some((name, artists, dur)) = lyrics_meta {
+    crate::infra::youtube::dispatch::spawn_karaoke_lyrics_fetch(
+      Arc::clone(app),
+      name,
+      artists,
+      dur,
+    );
+  }
+  #[cfg(not(all(feature = "youtube", not(test))))]
+  let _ = lyrics_meta;
 }
 
 /// Publish the decoded queue slot and announce the track. Only the local-file

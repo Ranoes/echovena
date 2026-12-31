@@ -143,7 +143,7 @@ mod tests {
     assert_eq!(app.library_cursor(), 0);
 
     handler(Key::Enter, &mut app);
-    assert_eq!(app.get_current_route().id, RouteId::Search);
+    assert_eq!(app.get_current_route().id, RouteId::Discover);
   }
 
   #[cfg(feature = "local-files")]

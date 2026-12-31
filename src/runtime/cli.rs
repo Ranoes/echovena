@@ -186,6 +186,13 @@ fn add_self_update_cli(clap_app: ClapApp) -> ClapApp {
         .version(env!("CARGO_PKG_VERSION"))
         .about("Check for and install updates")
         .arg(
+          Arg::new("check")
+            .short('c')
+            .long("check")
+            .action(clap::ArgAction::SetTrue)
+            .help("Only check for updates without installing"),
+        )
+        .arg(
           Arg::new("install")
             .short('i')
             .long("install")
@@ -203,7 +210,7 @@ fn add_self_update_cli(clap_app: ClapApp) -> ClapApp {
 #[cfg(feature = "self-update")]
 pub(super) async fn handle_self_update_command(matches: &ArgMatches) -> Result<bool> {
   if let Some(update_matches) = matches.subcommand_matches("update") {
-    let do_install = update_matches.get_flag("install");
+    let do_install = !update_matches.get_flag("check");
     // Must use spawn_blocking because self_update uses reqwest::blocking internally,
     // which creates its own tokio runtime and panics if called from an async context.
     tokio::task::spawn_blocking(move || cli::check_for_update(do_install)).await??;
@@ -218,16 +225,14 @@ pub(super) async fn handle_self_update_command(_matches: &ArgMatches) -> Result<
   Ok(false)
 }
 
-/// Run the auto-update check, returning the new version when one was installed.
-///
-/// Deliberately does NOT restart here. This runs concurrently with the
-/// Spotify login, and restarting mid-login stalls startup: the re-exec blocks
-/// this task in `Command::status()`, which stops the joined login from being
-/// polled while it still owns the terminal and waits for the approval. See
-/// `restart_after_update`, which the caller invokes once the login has
-/// finished.
+/// Check for a newer release in the background without modifying the running binary.
+/// Returns `Some(UpdateInfo)` when a newer non-dismissed release is found so the TUI
+/// can show a non-intrusive pop-out reminder with the exact upgrade command.
 #[cfg(feature = "self-update")]
-pub(super) async fn run_auto_update(skip: bool, user_config: &UserConfig) -> Option<String> {
+pub(super) async fn check_startup_update(
+  skip: bool,
+  user_config: &UserConfig,
+) -> Option<cli::UpdateInfo> {
   if skip
     || std::env::var_os("ECHOVENA_SKIP_UPDATE").is_some()
     || user_config.behavior.disable_auto_update
@@ -235,58 +240,30 @@ pub(super) async fn run_auto_update(skip: bool, user_config: &UserConfig) -> Opt
     return None;
   }
 
-  println!("Checking for updates...");
-  // Must use spawn_blocking because self_update uses reqwest::blocking internally,
-  // which creates its own tokio runtime and panics if called from an async context.
-  let delay_secs =
-    crate::core::user_config::parse_update_delay_secs(&user_config.behavior.auto_update_delay)
-      .unwrap_or(0);
-  let update_result =
-    match tokio::task::spawn_blocking(move || cli::install_update_silent(delay_secs)).await {
-      Ok(Ok(outcome)) => Some(outcome),
-      Ok(Err(e)) => {
-        log::warn!("auto-update failed: {:#}", e);
-        None
-      }
-      Err(e) => {
-        log::warn!("auto-update task panicked: {}", e);
-        None
-      }
-    };
-
-  match update_result {
-    Some(cli::UpdateOutcome::Installed(new_version)) => Some(new_version),
-    Some(cli::UpdateOutcome::Pending {
-      version,
-      secs_remaining,
-    }) => {
-      println!(
-        "Update v{} detected — will install in {}. Run `echovena update --install` to update now.",
-        version,
-        crate::core::user_config::format_update_delay_secs(secs_remaining)
-      );
+  let check = tokio::task::spawn_blocking(cli::check_for_update_silent);
+  match tokio::time::timeout(std::time::Duration::from_secs(5), check).await {
+    Ok(Ok(info)) => info,
+    Ok(Err(e)) => {
+      log::warn!("startup update check task panicked: {}", e);
       None
     }
-    // Up-to-date, check failed, or no update — continue normally.
-    _ => None,
+    Err(_) => {
+      log::debug!("startup update check timed out");
+      None
+    }
   }
 }
 
 #[cfg(not(feature = "self-update"))]
-pub(super) async fn run_auto_update(_skip: bool, _user_config: &UserConfig) -> Option<String> {
+pub(super) async fn check_startup_update(
+  _skip: bool,
+  _user_config: &UserConfig,
+) -> Option<()> {
   None
 }
 
-/// Re-exec into the freshly installed binary. Never returns when an update was
-/// installed.
-///
-/// Must be called only once startup is no longer holding resources the child
-/// will need. The child repeats startup from scratch, so anything this process
-/// still owns (stdin, the terminal) it would contend with. A finished login is
-/// cached before it returns, so the child reuses it rather than asking for a
-/// second login. The
-/// single-instance lock is released just before the re-exec, since the child
-/// takes it again while this process waits.
+/// Re-exec into the freshly installed binary. Kept for future explicit CLI restart flows.
+#[allow(dead_code)]
 pub(super) fn restart_after_update(
   new_version: Option<String>,
   instance_lock: &mut Option<std::fs::File>,

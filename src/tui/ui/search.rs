@@ -229,8 +229,8 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
 
   if app.live_search_loading {
     scope_spans.push(Span::styled(
-      "  ⟳ [Searching...]",
-      Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
+      "  Searching...",
+      Style::default().fg(theme.hint.into()),
     ));
   }
 
@@ -294,10 +294,10 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
   };
 
   let results_title = if app.live_search_items.is_empty() {
-    " YouTube InnerTube Search ".to_string()
+    " YouTube ".to_string()
   } else {
     format!(
-      " YouTube Results [Scope: {}] ({} items) ",
+      " YouTube · {} ({}) ",
       app.search_scope.as_str(),
       app.live_search_items.len()
     )
@@ -308,12 +308,7 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
       vec![
         Line::from(""),
         Line::from(Span::styled(
-          "    ⟳ Querying YouTube InnerTube search endpoint...",
-          Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-          "    Debouncing 250ms with zero Google API keys required.",
+          "  Searching...",
           Style::default().fg(theme.hint.into()),
         )),
       ]
@@ -323,54 +318,16 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
         vec![
           Line::from(""),
           Line::from(Span::styled(
-            "    EchoVena Live YouTube & YouTube Music Search",
-            Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD),
-          )),
-          Line::from(""),
-          Line::from(Span::styled(
-            "    • Type any song title, artist, album, or playlist to search in real-time",
-            Style::default().fg(theme.text.into()),
-          )),
-          Line::from(Span::styled(
-            "    • [Tab] / [Shift+Tab]   : Cycle scopes (All | Songs | Albums | Playlists)",
-            Style::default().fg(theme.hint.into()),
-          )),
-          Line::from(Span::styled(
-            "    • [↓] / [↑] or [j] / [k] : Highlight results live",
-            Style::default().fg(theme.hint.into()),
-          )),
-          Line::from(Span::styled(
-            "    • [Enter]               : Select result / instant playback",
-            Style::default().fg(theme.hint.into()),
-          )),
-          Line::from(Span::styled(
-            "    • [z]                   : Add track to queue",
-            Style::default().fg(theme.hint.into()),
-          )),
-          Line::from(Span::styled(
-            "    • [Ctrl+v] / [p]        : Paste clipboard text into search bar",
-            Style::default().fg(theme.hint.into()),
-          )),
-          Line::from(Span::styled(
-            "    • [Ctrl+i]              : Clear search query",
-            Style::default().fg(theme.hint.into()),
-          )),
-          Line::from(Span::styled(
-            "    • [Esc]                 : Return Home (preserves query)",
-            Style::default().fg(theme.hint.into()),
+            "  Search YouTube",
+            Style::default().fg(theme.inactive.into()),
           )),
         ]
       } else {
         vec![
           Line::from(""),
           Line::from(Span::styled(
-            format!("    No YouTube results found for: \"{}\"", query_str.trim()),
-            Style::default().fg(theme.hint.into()),
-          )),
-          Line::from(""),
-          Line::from(Span::styled(
-            "    Try pressing [Tab] to cycle scope (All / Songs / Albums / Playlists) or refine terms.",
-            Style::default().fg(theme.hint.into()),
+            format!("  No results for \"{}\"", query_str.trim()),
+            Style::default().fg(theme.inactive.into()),
           )),
         ]
       }
@@ -422,43 +379,37 @@ pub fn draw_live_youtube_search(f: &mut Frame<'_>, app: &App, area: Rect) {
       row_spans.push(Span::styled("  ", Style::default()));
     }
 
-    // Source Badge
-    row_spans.push(Span::styled(
-      "[YouTube] ",
-      Style::default().fg(theme.error_text.into()).add_modifier(Modifier::BOLD),
-    ));
-
-    // Badges
+    // Badges (quiet labels, no redundant [YouTube] prefix inside YouTube panel)
     for badge in &item.badges {
       match badge {
         SearchBadge::Official => {
           row_spans.push(Span::styled(
-            "[OFFICIAL] ",
-            Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD),
+            "Official ",
+            Style::default().fg(theme.hint.into()),
           ));
         }
         SearchBadge::Explicit => {
           row_spans.push(Span::styled(
-            "[EXPLICIT] ",
-            Style::default().fg(theme.error_border.into()).add_modifier(Modifier::BOLD),
+            "E ",
+            Style::default().fg(theme.inactive.into()),
           ));
         }
         SearchBadge::Remaster => {
           row_spans.push(Span::styled(
-            "[REMASTER] ",
-            Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
+            "Remaster ",
+            Style::default().fg(theme.inactive.into()),
           ));
         }
         SearchBadge::Live => {
           row_spans.push(Span::styled(
-            "[LIVE] ",
-            Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD),
+            "Live ",
+            Style::default().fg(theme.hint.into()),
           ));
         }
         SearchBadge::Custom(label) => {
           row_spans.push(Span::styled(
-            format!("[{}] ", label.to_uppercase()),
-            Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD),
+            format!("{label} "),
+            Style::default().fg(theme.inactive.into()),
           ));
         }
       }
@@ -530,53 +481,25 @@ fn draw_unified_source_search(f: &mut Frame<'_>, app: &App, area: Rect) {
     Constraint::Min(4),
   ]));
 
-  let (title, box_title, blank_hint) = match source {
-    Source::Subsonic => (
-      "Mornye / Subsonic FLAC Search ",
-      " Source: Subsonic (Mornye FLAC) ",
-      "/: Filter (blank=all)",
-    ),
-    Source::Spotify => (
-      "Spotify Search ",
-      " Source: Spotify ",
-      "/: Search",
-    ),
-    Source::Local => (
-      "Local PC Library Search ",
-      " Source: Local PC ",
-      "/: Filter (blank=all)",
-    ),
-    _ => (
-      "Search ",
-      " Search Results ",
-      "/: Search",
-    ),
+  let (title, box_title) = match source {
+    Source::Subsonic => ("Mornye FLAC", " Subsonic "),
+    Source::Spotify => ("Spotify", " Spotify "),
+    Source::Local => ("Local", " Local "),
+    _ => ("Search", " Search "),
   };
 
   let mut header_spans = vec![
     Span::styled(
-      format!(" {} ", st.badge),
+      format!(" {} ", st.short_name),
       Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
     ),
-    Span::styled(
-      title,
-      Style::default()
-        .fg(theme.selected.into())
-        .add_modifier(Modifier::BOLD),
-    ),
-    Span::styled(" │ ", Style::default().fg(theme.inactive.into())),
-    Span::styled("Enter", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Play  "),
-    Span::styled("s", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Save  "),
-    Span::styled("e/E", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)),
-    Span::raw(": Queue  "),
-    Span::styled(blank_hint, Style::default().fg(theme.hint.into())),
+    Span::styled("· ", Style::default().fg(theme.inactive.into())),
+    Span::styled(title, Style::default().fg(theme.text.into())),
   ];
   if app.is_loading {
     header_spans.push(Span::styled(
-      "  ⟳ Searching...",
-      Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
+      "  Searching...",
+      Style::default().fg(theme.hint.into()),
     ));
   }
 
@@ -645,33 +568,24 @@ fn draw_unified_source_search(f: &mut Frame<'_>, app: &App, area: Rect) {
       vec![
         Line::from(""),
         Line::from(Span::styled(
-          format!("    ⟳ Searching {}...", st.short_name),
-          Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
+          "  Searching...",
+          Style::default().fg(theme.hint.into()),
         )),
       ]
     } else if query_str.trim().is_empty() {
-      let extra = if matches!(source, Source::Subsonic | Source::Local) {
-        " (or leave blank + Enter to list all)"
-      } else {
-        ""
-      };
       vec![
         Line::from(""),
         Line::from(Span::styled(
-          format!("    Press '/' to search {} and hit Enter{extra}.", st.short_name),
-          Style::default().fg(theme.hint.into()),
+          "  Type to search",
+          Style::default().fg(theme.inactive.into()),
         )),
       ]
     } else {
       vec![
         Line::from(""),
         Line::from(Span::styled(
-          format!(
-            "    No results found for \"{}\" in {}.",
-            query_str.trim(),
-            st.short_name
-          ),
-          Style::default().fg(theme.hint.into()),
+          format!("  No results for \"{}\"", query_str.trim()),
+          Style::default().fg(theme.inactive.into()),
         )),
       ]
     };
@@ -740,15 +654,13 @@ fn draw_unified_source_search(f: &mut Frame<'_>, app: &App, area: Rect) {
           .is_some_and(|u| u.starts_with("mornye:url:"));
         if is_catalog {
           row_spans.push(Span::styled(
-            "[MORNYE • Enter: Download] ",
-            Style::default()
-              .fg(ratatui::style::Color::Rgb(255, 195, 70))
-              .add_modifier(Modifier::BOLD),
+            "[Mornye] ",
+            Style::default().fg(ratatui::style::Color::Rgb(255, 195, 70)),
           ));
         } else {
           row_spans.push(Span::styled(
-            "[FLAC] [Server] ",
-            Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
+            "[FLAC] ",
+            Style::default().fg(st.accent),
           ));
         }
       }
@@ -961,7 +873,7 @@ mod tests {
       ..Default::default()
     });
     let content = rendered(&app, Rect::new(0, 0, 120, 30));
-    assert!(content.contains("Spotify Search"), "header: {content}");
+    assert!(content.contains("Spotify"), "header: {content}");
     assert!(content.contains("[Spotify]"), "badge: {content}");
     assert!(content.contains("Espresso"), "title: {content}");
     assert!(content.contains("Sabrina Carpenter"), "artist: {content}");
@@ -1051,8 +963,8 @@ mod tests {
     assert!(text.contains("bohemian rhapsody"), "Autocomplete suggestion: {text}");
     assert!(text.contains("Bohemian Rhapsody"), "Track title: {text}");
     assert!(text.contains("Queen"), "Artist name: {text}");
-    assert!(text.contains("[OFFICIAL]"), "Official badge: {text}");
-    assert!(text.contains("[REMASTER]"), "Remaster badge: {text}");
+    assert!(text.contains("Official"), "Official badge: {text}");
+    assert!(text.contains("Remaster"), "Remaster badge: {text}");
     assert!(text.contains("[5:54]"), "Duration string: {text}");
   }
 
@@ -1100,7 +1012,7 @@ mod tests {
       }
     }
 
-    assert!(text.contains("Mornye / Subsonic FLAC Search"), "header: {text}");
+    assert!(text.contains("Mornye FLAC"), "header: {text}");
     assert!(text.contains("[FLAC]"), "FLAC badge: {text}");
     assert!(text.contains("Get Lucky"), "title: {text}");
     assert!(text.contains("Daft Punk"), "artist: {text}");

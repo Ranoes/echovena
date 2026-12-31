@@ -1,5 +1,6 @@
 #[cfg(feature = "ai-dj")]
 pub mod ai_dj;
+pub mod activity_log;
 pub mod artist;
 pub mod audio_analysis;
 pub mod columns;
@@ -87,8 +88,17 @@ pub fn draw_main_layout(f: &mut Frame<'_>, app: &App) {
   // Possibly draw Song List Artist/Album delete confirmation modal (x / d)
   draw_song_list_delete_confirm_modal(f, app);
 
+  // Possibly draw Save-to-Library pop-out menu (s key)
+  crate::ui::modals::save_menu::draw_save_menu_modal(f, app);
+
+  // Possibly draw Library CRUD modal (a / r / x in Library)
+  crate::ui::modals::library_crud::draw_library_crud_modal(f, app);
+
   // Possibly draw Full-Screen Karaoke Stage View (T key)
   crate::ui::karaoke_view::draw_karaoke_stage_view(f, app);
+
+  // Possibly draw Update Reminder modal (shown on startup when a newer release exists)
+  crate::ui::modals::update_prompt::draw_update_prompt_modal(f, app);
 }
 
 fn draw_route_content(f: &mut Frame<'_>, app: &App, content_area: Rect) {
@@ -131,6 +141,9 @@ fn draw_route_content(f: &mut Frame<'_>, app: &App, content_area: Rect) {
     }
     RouteId::Stats => {
       draw_stats(f, app, content_area);
+    }
+    RouteId::ActivityLog => {
+      activity_log::draw_activity_log(f, app, content_area);
     }
     RouteId::Playlists => {
       playlist_tree::draw_playlist_tree_view(f, app, content_area);
@@ -205,31 +218,28 @@ pub fn draw_action_bar(f: &mut Frame<'_>, app: &App, area: Rect) {
   let st = util::source_theme(app.active_source);
   let mut spans = vec![
     Span::styled(
-      format!("{} ", st.badge),
+      format!("{} ", st.short_name),
       Style::default().fg(st.accent).add_modifier(Modifier::BOLD),
     ),
-    Span::styled("│ ", sep_style),
+    Span::styled("· ", sep_style),
   ];
   let has_status = status_msg.is_some() || is_syncing || is_importing || is_searching || is_advancing;
 
   if has_status {
     if is_error {
-      let err_text = status_msg.unwrap_or("An unexpected error occurred");
-      spans.push(Span::styled("[✖ ERROR] ", Style::default().fg(theme.error_border.into()).add_modifier(Modifier::BOLD)));
-      spans.push(Span::styled(err_text, Style::default().fg(theme.error_text.into()).add_modifier(Modifier::BOLD)));
+      let err_text = status_msg.unwrap_or("Error");
+      spans.push(Span::styled("Error: ", Style::default().fg(theme.error_border.into()).add_modifier(Modifier::BOLD)));
+      spans.push(Span::styled(err_text, Style::default().fg(theme.error_text.into())));
     } else if is_syncing {
-      spans.push(Span::styled("[⟳ SYNCING] ", Style::default().fg(theme.hovered.into()).add_modifier(Modifier::BOLD)));
-      spans.push(Span::styled("Bidirectional playlist sync in progress...", Style::default().fg(theme.text.into())));
+      spans.push(Span::styled("Syncing...", Style::default().fg(theme.hint.into())));
     } else if is_importing {
-      spans.push(Span::styled("[⟳ IMPORTING] ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)));
-      spans.push(Span::styled("Fetching & importing playlist from URL...", Style::default().fg(theme.text.into())));
+      spans.push(Span::styled("Importing...", Style::default().fg(theme.hint.into())));
     } else if is_advancing {
-      spans.push(Span::styled("[⟳ BUFFERING] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)));
-      spans.push(Span::styled("Loading next audio stream...", Style::default().fg(theme.text.into())));
+      spans.push(Span::styled("Buffering...", Style::default().fg(theme.selected.into())));
     } else if is_searching {
-      spans.push(Span::styled("[⟳ SEARCHING] ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)));
-      spans.push(Span::styled("Fetching YouTube results...", Style::default().fg(theme.text.into())));
+      spans.push(Span::styled("Searching...", Style::default().fg(theme.hint.into())));
     } else if let Some(msg) = status_msg {
+      let clean = msg.trim_start_matches(['♪', '\u{266a}', ' ']);
       if msg.contains("Fetching")
         || msg.contains("Loading")
         || msg.contains("Archiving")
@@ -238,37 +248,31 @@ pub fn draw_action_bar(f: &mut Frame<'_>, app: &App, area: Rect) {
         || msg.contains("Syncing")
         || msg.contains("in background")
       {
-        spans.push(Span::styled("[⟳ PROCESSING] ", Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled(msg, Style::default().fg(theme.hint.into())));
-      } else if msg.contains("Playing") || msg.starts_with('♪') || msg.starts_with('\u{266a}') {
-        spans.push(Span::styled("[▶ PLAYING] ", Style::default().fg(theme.selected.into()).add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled(msg, Style::default().fg(theme.text.into()).add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(clean, Style::default().fg(theme.hint.into())));
       } else {
-        spans.push(Span::styled("[ℹ STATUS] ", Style::default().fg(theme.header.into()).add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled(msg, Style::default().fg(theme.text.into())));
+        spans.push(Span::styled(clean, Style::default().fg(theme.text.into())));
       }
     }
 
-    spans.push(Span::styled("  │  ", sep_style));
+    spans.push(Span::styled("  ·  ", sep_style));
   }
 
   let items: &[(&str, &str)] = if area.width < 78 {
-    &[("/", "Search"), ("i", "Mode"), ("T", "Lyrics"), ("?", "Help")]
+    &[("/", "Search"), ("i", "Source"), ("T", "Stage"), ("?", "Help")]
   } else if area.width < 105 {
     &[
       ("/", "Search"),
-      ("i", "Mode"),
-      ("T", "Lyrics"),
+      ("i", "Source"),
+      ("T", "Stage"),
       ("s", "Save"),
       ("?", "Help"),
     ]
   } else {
     &[
       ("/", "Search"),
-      ("i", "Mode"),
-      ("T", "Karaoke"),
+      ("i", "Source"),
+      ("T", "Stage"),
       ("B", "Lyrics"),
-      ("s", "Save"),
       ("?", "Help"),
     ]
   };

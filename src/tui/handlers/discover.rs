@@ -23,15 +23,31 @@ pub fn handler(key: Key, app: &mut App) {
     }
     Key::Enter => {
       if let Some(id) = selected {
-        app.apply(Action::Open(OpenTarget::Playlist {
-          id,
-          from_search: false,
-        }));
+        if let Some(tracks) = app.discover_tracks_for(&id).map(<[_]>::to_vec) {
+          app.set_track_table(tracks, crate::core::app::TrackTableContext::RecommendedTracks);
+          app.push_navigation_stack(
+            crate::core::app::RouteId::TrackTable,
+            crate::core::app::ActiveBlock::TrackTable,
+          );
+        } else {
+          app.apply(Action::Open(OpenTarget::Playlist {
+            id,
+            from_search: false,
+          }));
+        }
       }
     }
     Key::Char('e') => {
       if let Some(uri) = selected {
-        app.apply(Action::PlayContext { uri, offset: None });
+        if let Some(tracks) = app.discover_tracks_for(&uri).map(<[_]>::to_vec) {
+          let uris: Vec<String> = tracks.iter().filter_map(|t| t.uri.clone()).collect();
+          if !uris.is_empty() {
+            app.set_track_table(tracks, crate::core::app::TrackTableContext::RecommendedTracks);
+            app.start_playback_uris(uris, Some(0));
+          }
+        } else {
+          app.apply(Action::PlayContext { uri, offset: None });
+        }
       }
     }
     Key::Char('w') => {

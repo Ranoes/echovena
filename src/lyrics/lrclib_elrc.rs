@@ -107,6 +107,7 @@ pub fn parse_enhanced_lrc(lrc_text: &str, provider_name: &str) -> Result<Karaoke
 #[serde(rename_all = "camelCase")]
 struct LrclibResponse {
     synced_lyrics: Option<String>,
+    plain_lyrics: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +134,37 @@ impl Default for LrclibClient {
     fn default() -> Self {
         Self::new(LRCLIB_API_URL)
     }
+}
+
+/// Parses plain (unsynced) lyrics text into a static `KaraokeTimeline`.
+pub fn parse_plain_lyrics(plain_text: &str, provider_name: &str) -> Result<KaraokeTimeline> {
+    let lines: Vec<KaraokeLine> = plain_text
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(|text| KaraokeLine {
+            text: text.to_string(),
+            start_time_ms: 0,
+            end_time_ms: 0,
+            words: Vec::new(),
+            vocal_role: VocalRole::Lead1,
+            romanization: None,
+            translation: None,
+        })
+        .collect();
+
+    if lines.is_empty() {
+        return Err(anyhow!("plain lyrics are empty"));
+    }
+
+    let mut timeline = KaraokeTimeline {
+        provider: provider_name.to_string(),
+        sync_type: SyncType::Unsynced,
+        lines,
+        raw_elrc: None,
+    };
+    timeline.ensure_romanization();
+    Ok(timeline)
 }
 
 impl LrclibClient {
@@ -189,11 +221,17 @@ impl LrclibClient {
                 return parse_enhanced_lrc(&synced, "lrclib");
             }
         }
+        if let Some(plain) = body.plain_lyrics {
+            if !plain.trim().is_empty() {
+                return parse_plain_lyrics(&plain, "lrclib_static");
+            }
+        }
 
-        Err(anyhow!("no synced lyrics found on LRCLIB"))
+        Err(anyhow!("no lyrics found on LRCLIB"))
     }
 
-    /// Fuzzy searches LRCLIB API by query string (track name, artist name, or title)
+    /// Fuzzy searches LRCLIB API by query string (track name, artist name, or title).
+    /// Prefers synced lyrics over static plain lyrics.
     pub async fn search_lyrics(&self, query: &str) -> Result<KaraokeTimeline> {
         let q = query.trim();
         if q.is_empty() {
@@ -214,15 +252,27 @@ impl LrclibClient {
         }
 
         let results: Vec<LrclibSearchResult> = resp.json().await?;
+        let mut plain_fallback: Option<String> = None;
         for item in results {
             if let Some(synced) = item.synced_lyrics {
                 if !synced.trim().is_empty() {
                     return parse_enhanced_lrc(&synced, "lrclib");
                 }
             }
+            if plain_fallback.is_none() {
+                if let Some(plain) = item.plain_lyrics {
+                    if !plain.trim().is_empty() {
+                        plain_fallback = Some(plain);
+                    }
+                }
+            }
         }
 
-        Err(anyhow!("no synced lyrics found in LRCLIB search results for {:?}", q))
+        if let Some(plain) = plain_fallback {
+            return parse_plain_lyrics(&plain, "lrclib_static");
+        }
+
+        Err(anyhow!("no lyrics found in LRCLIB search results for {:?}", q))
     }
 }
 

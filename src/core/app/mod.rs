@@ -95,6 +95,7 @@ use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::mpsc::channel;
 
+mod activity;
 mod album_theme;
 mod apple_music;
 mod audio_analysis;
@@ -146,6 +147,7 @@ mod welcome;
 #[cfg(test)]
 mod test_support;
 
+pub use activity::*;
 pub use audio_analysis::*;
 pub use discover::*;
 pub use display_revisions::*;
@@ -473,8 +475,11 @@ pub struct App {
   native_handoff_resume_tried: bool,
   /// Spotify's Made For You page; `None` until the first fetch lands.
   discover_shelves: Option<Vec<DiscoverShelf>>,
+  discover_tracks: std::collections::HashMap<String, Vec<TrackInfo>>,
   discover_loading: bool,
   discover_view: DiscoverView,
+  activity_log: std::collections::VecDeque<ActivityLogEntry>,
+  next_activity_id: u64,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
   /// The liked marks the LikedMarks revision last counted.
@@ -784,5 +789,10 @@ impl App {
     {
       self.streaming_recovery_tx = None;
     }
+  }
+
+  /// Display the pop-out update reminder modal with release notes and upgrade command.
+  pub fn set_update_prompt(&mut self, prompt: UpdatePromptState) {
+    self.view.update_prompt = Some(prompt);
   }
 }

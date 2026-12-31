@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 $packageName = 'echovena'
-$version = "1.1.0"
+$version = "1.2.0"
 $url = "https://github.com/Ranoes/echovena/releases/download/v$version/echovena-windows-x86_64.zip"
 $checksum = ""
 $checksumType = 'sha256'

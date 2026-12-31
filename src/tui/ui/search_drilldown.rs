@@ -60,8 +60,8 @@ pub fn draw_search_drilldown(f: &mut Frame<'_>, app: &App, area: Rect) {
       let mut rows = Vec::new();
       if tracks.is_empty() {
         rows.push(Line::from(Span::styled(
-          "  ⟳ Querying album tracklist from InnerTube / Lossless Relay...",
-          Style::default().fg(theme.hint.into()).add_modifier(Modifier::BOLD),
+          "  Loading...",
+          Style::default().fg(theme.inactive.into()),
         )));
       } else {
         for (idx, track) in tracks.iter().enumerate() {
@@ -149,7 +149,7 @@ pub fn draw_search_drilldown(f: &mut Frame<'_>, app: &App, area: Rect) {
 
       let mut song_rows = Vec::new();
       if top_songs.is_empty() {
-        song_rows.push(Line::from(Span::styled("  ⟳ Fetching top songs...", Style::default().fg(theme.hint.into()))));
+        song_rows.push(Line::from(Span::styled("  Loading...", Style::default().fg(theme.inactive.into()))));
       } else {
         for (idx, track) in top_songs.iter().enumerate() {
           let is_selected = is_songs_focused && idx == *selected_index;
@@ -184,7 +184,7 @@ pub fn draw_search_drilldown(f: &mut Frame<'_>, app: &App, area: Rect) {
 
       let mut album_rows = Vec::new();
       if albums.is_empty() {
-        album_rows.push(Line::from(Span::styled("  ⟳ Fetching artist albums...", Style::default().fg(theme.hint.into()))));
+        album_rows.push(Line::from(Span::styled("  Loading...", Style::default().fg(theme.inactive.into()))));
       } else {
         for (idx, album) in albums.iter().enumerate() {
           let is_selected = is_albums_focused && idx == *selected_index;

@@ -130,12 +130,108 @@ impl WriteBackService {
                     .strip_prefix("spotify:playlist:")
                     .unwrap_or(playlist_id);
 
+                // Resolve ISRC from SQLite when available so Spotify matches the exact recording.
+                let cached_isrc = db
+                    .find_playlist_track_by_source_id(&source_track_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|pt| pt.isrc)
+                    .filter(|s| !s.trim().is_empty());
+
+                // 4a. Primary: native `spclient` (Free & Premium, zero Web API 429s)
+                #[cfg(feature = "spotify-session")]
+                if let Ok(Some(access_token)) =
+                    crate::infra::spotify::credentials::refresh_saved_spotify_oauth().await
+                {
+                    if let Ok(sp_session) =
+                        crate::infra::spotify::session::connect_for_sync(&access_token).await
+                    {
+                        let spotify_uri = if source_track_id.starts_with("spotify:track:") {
+                            Some(source_track_id.clone())
+                        } else {
+                            let isrc_hit = if let Some(ref code) = cached_isrc {
+                                let q = format!("isrc:{}", code.trim());
+                                crate::infra::spotify::search::search(
+                                    &sp_session,
+                                    &[("q", q), ("type", "track".to_string()), ("limit", "1".to_string())],
+                                )
+                                .await
+                                .ok()
+                                .and_then(|v| {
+                                    v.pointer("/tracks/items/0/uri")
+                                        .and_then(|u| u.as_str())
+                                        .map(str::to_string)
+                                })
+                            } else {
+                                None
+                            };
+                            if isrc_hit.is_some() {
+                                isrc_hit
+                            } else {
+                                let q = format!("{} {}", artist, clean_title).trim().to_string();
+                                crate::infra::spotify::search::search(
+                                    &sp_session,
+                                    &[("q", q), ("type", "track".to_string()), ("limit", "1".to_string())],
+                                )
+                                .await
+                                .ok()
+                                .and_then(|v| {
+                                    v.pointer("/tracks/items/0/uri")
+                                        .and_then(|u| u.as_str())
+                                        .map(str::to_string)
+                                })
+                            }
+                        };
+
+                        if let Some(uri) = spotify_uri.filter(|u| u.starts_with("spotify:track:")) {
+                            let body = json!({ "uris": [uri] });
+                            match crate::infra::spotify::playlists::add_items(
+                                &sp_session,
+                                clean_pid,
+                                Some(&body),
+                            )
+                            .await
+                            {
+                                Ok(reply) => {
+                                    if let (Some(mut pl), Some(snap)) = (
+                                        pl_record.clone(),
+                                        reply.get("snapshot_id").and_then(|s| s.as_str()),
+                                    ) {
+                                        pl.snapshot_id = Some(snap.to_string());
+                                        pl.track_count = next_position + 1;
+                                        let _ = db.upsert_imported_playlist(&pl);
+                                    }
+                                    let msg = format!(
+                                        "Synced '{}' to Spotify '{}'",
+                                        clean_title, pl_title
+                                    );
+                                    let mut guard = app.lock().await;
+                                    guard.push_activity(
+                                        crate::core::app::ActivityCategory::Sync,
+                                        crate::core::app::ActivityStatus::Done,
+                                        msg.clone(),
+                                    );
+                                    guard.set_status_message(msg, 4);
+                                    return Ok(());
+                                }
+                                Err(e) => {
+                                    log::warn!("Spotify spclient write-back failed: {:#}", e);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4b. Fallback: sp_dc / Web API
                 if let Ok(token) = self.spotify_auth.get_valid_token().await {
-                    // Resolve Spotify track URI if not already a Spotify URI
                     let spotify_uri = if source_track_id.starts_with("spotify:track:") {
                         source_track_id.clone()
                     } else {
-                        let query = format!("{} {}", artist, clean_title);
+                        let query = if let Some(ref code) = cached_isrc {
+                            format!("isrc:{}", code.trim())
+                        } else {
+                            format!("{} {}", artist, clean_title)
+                        };
                         self.resolve_spotify_uri(&token, &query).await.unwrap_or(source_track_id.clone())
                     };
 
@@ -157,14 +253,17 @@ impl WriteBackService {
 
                         match resp {
                             Ok(r) if r.status().is_success() => {
-                                let mut guard = app.lock().await;
-                                guard.set_status_message(
-                                    format!(
-                                        "\u{2713} Synced '{}' to remote Spotify playlist '{}'",
-                                        clean_title, pl_title
-                                    ),
-                                    4,
+                                let msg = format!(
+                                    "Synced '{}' to Spotify '{}'",
+                                    clean_title, pl_title
                                 );
+                                let mut guard = app.lock().await;
+                                guard.push_activity(
+                                    crate::core::app::ActivityCategory::Sync,
+                                    crate::core::app::ActivityStatus::Done,
+                                    msg.clone(),
+                                );
+                                guard.set_status_message(msg, 4);
                                 return Ok(());
                             }
                             Ok(r) => {
@@ -179,10 +278,7 @@ impl WriteBackService {
 
                 let mut guard = app.lock().await;
                 guard.set_status_message(
-                    format!(
-                        "\u{2713} Saved '{}' to local playlist '{}'",
-                        clean_title, pl_title
-                    ),
+                    format!("Saved '{}' locally ('{}')", clean_title, pl_title),
                     4,
                 );
             }
@@ -223,40 +319,77 @@ impl WriteBackService {
         db.remove_playlist_track(playlist_id, track_id)?;
 
         // 2. Remote Spotify removal if applicable
-        if playlist_id.starts_with("spotify:") {
+        if playlist_id.starts_with("spotify:playlist:") {
             let clean_pid = playlist_id
                 .strip_prefix("spotify:playlist:")
                 .unwrap_or(playlist_id);
+            let uri = if track_id.starts_with("spotify:track:") {
+                track_id.to_string()
+            } else {
+                format!("spotify:track:{}", track_id)
+            };
 
-            if let Ok(token) = self.spotify_auth.get_valid_token().await {
-                let delete_url = format!("{}/playlists/{}/tracks", SPOTIFY_API_BASE, clean_pid);
-                let uri = if track_id.starts_with("spotify:track:") {
-                    track_id.to_string()
-                } else {
-                    format!("spotify:track:{}", track_id)
-                };
+            let mut removed_remote = false;
+            #[cfg(feature = "spotify-session")]
+            if let Ok(Some(access_token)) =
+                crate::infra::spotify::credentials::refresh_saved_spotify_oauth().await
+            {
+                if let Ok(sp_session) =
+                    crate::infra::spotify::session::connect_for_sync(&access_token).await
+                {
+                    let body = json!({ "items": [{ "uri": uri }] });
+                    match crate::infra::spotify::playlists::remove_items(
+                        &sp_session,
+                        clean_pid,
+                        Some(&body),
+                    )
+                    .await
+                    {
+                        Ok(reply) => {
+                            if let (Ok(Some(mut pl)), Some(snap)) = (
+                                db.get_imported_playlist(playlist_id),
+                                reply.get("snapshot_id").and_then(|s| s.as_str()),
+                            ) {
+                                pl.snapshot_id = Some(snap.to_string());
+                                let _ = db.upsert_imported_playlist(&pl);
+                            }
+                            removed_remote = true;
+                        }
+                        Err(e) => {
+                            log::warn!("Spotify spclient remove failed: {:#}", e);
+                        }
+                    }
+                }
+            }
 
-                let body = json!({
-                    "tracks": [{ "uri": uri }]
-                });
+            if !removed_remote {
+                if let Ok(token) = self.spotify_auth.get_valid_token().await {
+                    let delete_url = format!("{}/playlists/{}/tracks", SPOTIFY_API_BASE, clean_pid);
+                    let body = json!({
+                        "tracks": [{ "uri": uri }]
+                    });
 
-                let _ = self
-                    .client
-                    .delete(&delete_url)
-                    .header(AUTHORIZATION, format!("Bearer {}", token))
-                    .header(CONTENT_TYPE, "application/json")
-                    .header(USER_AGENT, DEFAULT_USER_AGENT)
-                    .json(&body)
-                    .send()
-                    .await;
+                    let _ = self
+                        .client
+                        .delete(&delete_url)
+                        .header(AUTHORIZATION, format!("Bearer {}", token))
+                        .header(CONTENT_TYPE, "application/json")
+                        .header(USER_AGENT, DEFAULT_USER_AGENT)
+                        .json(&body)
+                        .send()
+                        .await;
+                }
             }
         }
 
+        let msg = format!("Removed track from playlist '{}'", playlist_id);
         let mut guard = app.lock().await;
-        guard.set_status_message(
-            format!("\u{2713} Removed track from playlist '{}'", playlist_id),
-            4,
+        guard.push_activity(
+            crate::core::app::ActivityCategory::Sync,
+            crate::core::app::ActivityStatus::Done,
+            msg.clone(),
         );
+        guard.set_status_message(msg, 4);
         Ok(())
     }
 

@@ -750,6 +750,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       | LibraryTarget::RecentlyPlayed
       | LibraryTarget::Friends
       | LibraryTarget::Stats
+      | LibraryTarget::ActivityLog
       | LibraryTarget::PlaylistSync
       | LibraryTarget::LikedSongs
       | LibraryTarget::Albums

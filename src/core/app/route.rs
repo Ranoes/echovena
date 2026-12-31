@@ -80,6 +80,7 @@ pub enum ActiveBlock {
   Friends,
   LocalBrowser,
   Stats,
+  ActivityLog,
   PlaylistSync,
   Playlists,
   /// The AI DJ screen's prompt + transcript.
@@ -164,6 +165,7 @@ pub enum RouteId {
   #[cfg_attr(not(feature = "local-files"), allow(dead_code))]
   LocalBrowser,
   Stats,
+  ActivityLog,
   PlaylistSync,
   Playlists,
   #[cfg(feature = "ai-dj")]

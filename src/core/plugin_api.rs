@@ -745,6 +745,7 @@ pub fn route_name(route: &crate::core::app::Route) -> String {
     RouteId::Friends => "friends",
     RouteId::LocalBrowser => "local_browser",
     RouteId::Stats => "stats",
+    RouteId::ActivityLog => "activity_log",
     RouteId::PlaylistSync => "playlist_sync",
     RouteId::Playlists => "playlists",
     #[cfg(feature = "ai-dj")]

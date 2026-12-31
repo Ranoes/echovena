@@ -420,10 +420,10 @@ pub(super) struct BootOptions {
 pub(super) async fn boot(
   options: BootOptions,
   onboarding: Arc<dyn Onboarding>,
-  instance_lock: &mut Option<std::fs::File>,
+  _instance_lock: &mut Option<std::fs::File>,
 ) -> Result<Boot> {
-  // Auto-update on launch: silently check, download, install, and restart.
-  // Skip if a CLI subcommand is active or ECHOVENA_SKIP_UPDATE is set (prevents restart loops).
+  // Check for updates non-blockingly on launch without overwriting the running binary.
+  // Skip if a CLI subcommand is active, --no-update, or ECHOVENA_SKIP_UPDATE is set.
   let mut user_config = UserConfig::new();
   if let Some(config_file_path) = options.config_path {
     let path = UserConfigPaths { config_file_path };
@@ -607,24 +607,20 @@ pub(super) async fn boot(
   );
 
   // The GitHub update check runs concurrently with the login: both are network
-  // round trips and neither depends on the other. (An update that actually
-  // installs still restarts the process, exactly as before.)
-  let (logged_in, installed_update) = tokio::join!(
+  // round trips and neither depends on the other. When a newer release is found,
+  // it is surfaced as a non-intrusive pop-out reminder modal in the TUI.
+  let (logged_in, available_update) = tokio::join!(
     spotify_login_with(
       auth_mode,
       options.subcommand.is_none(),
       onboarding.as_ref(),
       language.strings(),
     ),
-    super::cli::run_auto_update(
+    super::cli::check_startup_update(
       options.subcommand.is_some() || options.no_update,
       &user_config
     )
   );
-
-  // Runs before the `?` below so a broken login is still allowed to restart
-  // into the newer build, which may be what fixes it.
-  super::cli::restart_after_update(installed_update, instance_lock)?;
 
   let (spotify, startup_notice) = logged_in?;
   let (sync_io_tx, sync_io_rx) = std::sync::mpsc::channel::<IoEvent>();
@@ -643,6 +639,24 @@ pub(super) async fn boot(
   if options.subcommand.is_some() {
     app.lock().await.use_english_messages();
   }
+
+  #[cfg(feature = "self-update")]
+  if options.subcommand.is_none() {
+    if let Some(info) = available_update {
+      app.lock().await.set_update_prompt(crate::core::app::UpdatePromptState {
+        current_version: info.current_version,
+        latest_version: info.latest_version,
+        release_notes: info.release_notes,
+        upgrade_command: info.upgrade_command,
+        install_source: info.install_method.display_name().to_string(),
+        release_url: info.release_url,
+        scroll: 0,
+        copied: false,
+      });
+    }
+  }
+  #[cfg(not(feature = "self-update"))]
+  let _ = available_update;
 
   // `--play-file <PATH>`: queue a local file to start once the UI is up. The
   // path is canonicalised to an absolute `file://` URI so the local-files

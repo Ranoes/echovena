@@ -3,11 +3,28 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use crate::core::app::App;
-use crate::sources::lossless_relay::db::Database;
+use crate::core::app::{ActivityCategory, ActivityStatus, App};
+use crate::sources::lossless_relay::db::{Database, ImportedPlaylist};
 use crate::sources::lossless_relay::spotify_cookie_sync::SpotifyCookieSync;
 use crate::sources::lossless_relay::youtube_importer::YouTubeImporter;
 use crate::sources::sync::auth::SpotifyAuthHandler;
+
+fn playlist_is_unchanged(
+    existing: Option<&ImportedPlaylist>,
+    incoming: &ImportedPlaylist,
+    existing_track_count: usize,
+) -> bool {
+    let Some(existing) = existing else {
+        return false;
+    };
+    let (Some(old_snap), Some(new_snap)) = (&existing.snapshot_id, &incoming.snapshot_id) else {
+        return false;
+    };
+    if old_snap != new_snap {
+        return false;
+    }
+    incoming.track_count == 0 || existing_track_count > 0
+}
 
 /// Summary report returned after a playlist sync execution pass
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -43,53 +60,182 @@ impl SyncWorker {
     pub async fn run_sync(&self) -> SyncReport {
         let mut report = SyncReport::default();
 
-        // 1. Spotify Sync (OAuth Bearer first for Free & Premium, then sp_dc cookie fallback)
+        // 1. Spotify Sync (Native spclient first for 1:1 Free & Premium sync without Web API 429s,
+        //    then Web API Bearer fallback with snapshot diffing, then sp_dc cookie fallback)
         let mut oauth_synced = false;
         #[cfg(feature = "spotify-session")]
         {
             match crate::infra::spotify::credentials::refresh_saved_spotify_oauth().await {
                 Ok(Some(access_token)) => {
-                    log::info!("SyncWorker: Starting Spotify OAuth library sync...");
-                    let sp_sync = crate::sources::lossless_relay::spotify_cookie_sync::SpotifyBearerSync::new(access_token);
-                    let mut got_any = false;
-                    match sp_sync.fetch_liked_songs().await {
-                        Ok((liked_pl, liked_tracks)) => {
-                            let count = liked_tracks.len();
-                            let _ = self.db.upsert_imported_playlist(&liked_pl);
-                            let _ = self.db.replace_playlist_tracks(&liked_pl.id, &liked_tracks);
-                            report.playlists_synced += 1;
-                            report.total_tracks_synced += count;
-                            got_any = true;
+                    let mut spclient_used = false;
+                    match crate::infra::spotify::session::connect_for_sync(&access_token).await {
+                        Ok(sp_session) => {
+                            spclient_used = true;
+                            log::info!("SyncWorker: Starting native spclient Spotify 1:1 library sync...");
+                            let mut got_any = false;
+                            match crate::infra::spotify::sync_export::fetch_liked_songs_spclient(&sp_session).await {
+                                Ok((liked_pl, liked_tracks)) => {
+                                    let count = liked_tracks.len();
+                                    let _ = self.db.upsert_imported_playlist(&liked_pl);
+                                    let _ = self.db.replace_playlist_tracks(&liked_pl.id, &liked_tracks);
+                                    report.playlists_synced += 1;
+                                    report.total_tracks_synced += count;
+                                    got_any = true;
+                                }
+                                Err(e) => {
+                                    log::warn!("SyncWorker: spclient Liked Songs failed: {:#}", e);
+                                    report.errors.push(format!("Spotify spclient Liked Songs: {:#}", e));
+                                }
+                            }
+                            match crate::infra::spotify::sync_export::fetch_user_playlists_spclient(&sp_session).await {
+                                Ok(playlists) => {
+                                    got_any = true;
+                                    for mut pl in playlists {
+                                        let existing = self.db.get_imported_playlist(&pl.id).ok().flatten();
+                                        let existing_count = self
+                                            .db
+                                            .get_playlist_tracks(&pl.id)
+                                            .map(|t| t.len())
+                                            .unwrap_or(0);
+                                        if playlist_is_unchanged(existing.as_ref(), &pl, existing_count) {
+                                            let _ = self.db.upsert_imported_playlist(&pl);
+                                            report.playlists_synced += 1;
+                                            report.total_tracks_synced += existing_count;
+                                            continue;
+                                        }
+                                        match crate::infra::spotify::sync_export::fetch_playlist_tracks_spclient(
+                                            &sp_session,
+                                            &pl.id,
+                                        )
+                                        .await
+                                        {
+                                            Ok(tracks) => {
+                                                let count = tracks.len();
+                                                pl.track_count = count as i64;
+                                                let _ = self.db.upsert_imported_playlist(&pl);
+                                                let _ = self.db.replace_playlist_tracks(&pl.id, &tracks);
+                                                report.playlists_synced += 1;
+                                                report.total_tracks_synced += count;
+                                            }
+                                            Err(e) => {
+                                                let _ = self.db.upsert_imported_playlist(&pl);
+                                                report.playlists_synced += 1;
+                                                log::warn!(
+                                                    "SyncWorker: spclient tracks failed for {}: {:#}",
+                                                    pl.title,
+                                                    e
+                                                );
+                                                report.errors.push(format!(
+                                                    "Spotify spclient playlist '{}': {:#}",
+                                                    pl.title, e
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    log::warn!("SyncWorker: spclient playlists failed: {:#}", e);
+                                    report.errors.push(format!("Spotify spclient playlists: {:#}", e));
+                                }
+                            }
+                            oauth_synced = got_any;
                         }
                         Err(e) => {
-                            log::warn!("SyncWorker: OAuth Liked Songs failed: {:#}", e);
-                            report.errors.push(format!("Spotify OAuth Liked Songs: {:#}", e));
+                            log::warn!(
+                                "SyncWorker: spclient sync session unavailable ({:#}); falling back to Web API",
+                                e
+                            );
                         }
                     }
-                    match sp_sync.fetch_user_playlists().await {
-                        Ok(playlists) => {
-                            got_any = true;
-                            for pl in playlists {
-                                let _ = self.db.upsert_imported_playlist(&pl);
+
+                    if !spclient_used {
+                        log::info!("SyncWorker: Starting Spotify OAuth Web API library sync fallback...");
+                        let sp_sync =
+                            crate::sources::lossless_relay::spotify_cookie_sync::SpotifyBearerSync::new(
+                                access_token,
+                            );
+                        let mut got_any = false;
+                        let mut rate_limited = false;
+                        match sp_sync.fetch_liked_songs().await {
+                            Ok((liked_pl, liked_tracks)) => {
+                                let count = liked_tracks.len();
+                                let _ = self.db.upsert_imported_playlist(&liked_pl);
+                                let _ = self.db.replace_playlist_tracks(&liked_pl.id, &liked_tracks);
                                 report.playlists_synced += 1;
-                                match sp_sync.fetch_playlist_tracks(&pl.id).await {
-                                    Ok(tracks) => {
-                                        let count = tracks.len();
-                                        let _ = self.db.replace_playlist_tracks(&pl.id, &tracks);
-                                        report.total_tracks_synced += count;
+                                report.total_tracks_synced += count;
+                                got_any = true;
+                            }
+                            Err(e) => {
+                                let msg = format!("{:#}", e);
+                                if msg.contains("429") {
+                                    rate_limited = true;
+                                }
+                                log::warn!("SyncWorker: OAuth Liked Songs failed: {}", msg);
+                                report.errors.push(format!("Spotify OAuth Liked Songs: {}", msg));
+                            }
+                        }
+                        if !rate_limited {
+                            match sp_sync.fetch_user_playlists().await {
+                                Ok(playlists) => {
+                                    got_any = true;
+                                    for mut pl in playlists {
+                                        let existing =
+                                            self.db.get_imported_playlist(&pl.id).ok().flatten();
+                                        let existing_count = self
+                                            .db
+                                            .get_playlist_tracks(&pl.id)
+                                            .map(|t| t.len())
+                                            .unwrap_or(0);
+                                        if playlist_is_unchanged(
+                                            existing.as_ref(),
+                                            &pl,
+                                            existing_count,
+                                        ) {
+                                            let _ = self.db.upsert_imported_playlist(&pl);
+                                            report.playlists_synced += 1;
+                                            report.total_tracks_synced += existing_count;
+                                            continue;
+                                        }
+                                        let _ = self.db.upsert_imported_playlist(&pl);
+                                        report.playlists_synced += 1;
+                                        match sp_sync.fetch_playlist_tracks(&pl.id).await {
+                                            Ok(tracks) => {
+                                                let count = tracks.len();
+                                                pl.track_count = count as i64;
+                                                let _ = self.db.upsert_imported_playlist(&pl);
+                                                let _ = self
+                                                    .db
+                                                    .replace_playlist_tracks(&pl.id, &tracks);
+                                                report.total_tracks_synced += count;
+                                            }
+                                            Err(e) => {
+                                                let msg = format!("{:#}", e);
+                                                log::warn!(
+                                                    "SyncWorker: OAuth tracks failed for {}: {}",
+                                                    pl.title,
+                                                    msg
+                                                );
+                                                if msg.contains("429") {
+                                                    report.errors.push(format!(
+                                                        "Spotify OAuth playlist '{}': {}",
+                                                        pl.title, msg
+                                                    ));
+                                                    break;
+                                                }
+                                            }
+                                        }
                                     }
-                                    Err(e) => {
-                                        log::warn!("SyncWorker: OAuth tracks failed for {}: {:#}", pl.title, e);
-                                    }
+                                }
+                                Err(e) => {
+                                    log::warn!("SyncWorker: OAuth playlists failed: {:#}", e);
+                                    report
+                                        .errors
+                                        .push(format!("Spotify OAuth playlists: {:#}", e));
                                 }
                             }
                         }
-                        Err(e) => {
-                            log::warn!("SyncWorker: OAuth playlists failed: {:#}", e);
-                            report.errors.push(format!("Spotify OAuth playlists: {:#}", e));
-                        }
+                        oauth_synced = got_any;
                     }
-                    oauth_synced = got_any;
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -189,6 +335,11 @@ impl SyncWorker {
         tokio::spawn(async move {
             {
                 let mut guard = app.lock().await;
+                guard.push_activity(
+                    ActivityCategory::Sync,
+                    ActivityStatus::InProgress,
+                    "Syncing Spotify & YouTube playlists",
+                );
                 guard.set_status_message(
                     "Syncing remote Spotify & YouTube playlists in background...".to_string(),
                     4,
@@ -199,23 +350,37 @@ impl SyncWorker {
                 Ok(worker) => {
                     let report = worker.run_sync().await;
                     let mut guard = app.lock().await;
-                    let msg = if report.playlists_synced > 0 {
-                        format!(
-                            "\u{2713} Sync complete: {} playlists, {} tracks updated",
-                            report.playlists_synced, report.total_tracks_synced
+                    let (status, msg) = if report.playlists_synced > 0 {
+                        (
+                            ActivityStatus::Done,
+                            format!(
+                                "\u{2713} Sync complete: {} playlists, {} tracks updated",
+                                report.playlists_synced, report.total_tracks_synced
+                            ),
                         )
                     } else if !report.errors.is_empty() {
-                        format!("Sync warning: {}", report.errors.join("; "))
+                        (
+                            ActivityStatus::Failed,
+                            format!("Sync warning: {}", report.errors.join("; ")),
+                        )
                     } else {
-                        "Sync complete: No remote Spotify or YouTube credentials configured".to_string()
+                        (
+                            ActivityStatus::Done,
+                            "Sync complete: No remote Spotify or YouTube credentials configured"
+                                .to_string(),
+                        )
                     };
+                    guard.push_activity(ActivityCategory::Sync, status, msg.clone());
                     guard.bump_display(crate::core::app::DisplayDomain::Library);
+                    guard.bump_display(crate::core::app::DisplayDomain::PlaylistSync);
                     guard.set_playlist_sync_summary(msg.clone());
                     guard.set_status_message(msg, 6);
                 }
                 Err(e) => {
+                    let msg = format!("Sync error: {:#}", e);
                     let mut guard = app.lock().await;
-                    guard.set_status_message(format!("Sync error: {:#}", e), 5);
+                    guard.push_activity(ActivityCategory::Sync, ActivityStatus::Failed, msg.clone());
+                    guard.set_status_message(msg, 5);
                 }
             }
         });
@@ -428,6 +593,36 @@ impl SyncWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_playlist(snapshot_id: Option<&str>, track_count: i64) -> ImportedPlaylist {
+        ImportedPlaylist {
+            id: "spotify:playlist:test123".to_string(),
+            platform: "spotify".to_string(),
+            title: "Test".to_string(),
+            author: None,
+            source_url: "https://open.spotify.com/playlist/test123".to_string(),
+            cover_art_url: None,
+            snapshot_id: snapshot_id.map(str::to_string),
+            track_count,
+            last_synced_at: 0,
+        }
+    }
+
+    #[test]
+    fn playlist_unchanged_skips_only_matching_snapshot_with_cached_tracks() {
+        let existing = sample_playlist(Some("rev-a"), 12);
+        let same = sample_playlist(Some("rev-a"), 12);
+        let changed = sample_playlist(Some("rev-b"), 12);
+        let missing_snap = sample_playlist(None, 12);
+        let empty_remote = sample_playlist(Some("rev-a"), 0);
+
+        assert!(playlist_is_unchanged(Some(&existing), &same, 12));
+        assert!(!playlist_is_unchanged(Some(&existing), &changed, 12));
+        assert!(!playlist_is_unchanged(Some(&existing), &same, 0));
+        assert!(playlist_is_unchanged(Some(&existing), &empty_remote, 0));
+        assert!(!playlist_is_unchanged(Some(&existing), &missing_snap, 12));
+        assert!(!playlist_is_unchanged(None, &same, 12));
+    }
 
     #[tokio::test]
     async fn test_sync_worker_in_memory_run() {

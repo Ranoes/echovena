@@ -15,6 +15,9 @@ pub fn handler(key: Key, app: &mut App) {
       let label = if app.view.lyrics_line_spacing > 0 { "+1 Line (Spaced)" } else { "0 Lines (Compact)" };
       app.set_status_message(format!("Lyrics Line Spacing: {}", label), 3);
     }
+    Key::Char('v') | Key::Char('P') => {
+      app.cycle_lyric_provider();
+    }
     Key::Char('t') | Key::Char('T') => {
       app.view.karaoke_display_mode = app.view.karaoke_display_mode.cycle();
       app.view.karaoke_show_romanization = app.view.karaoke_display_mode != crate::core::app::LyricsDisplayMode::Original;

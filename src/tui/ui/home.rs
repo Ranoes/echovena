@@ -72,13 +72,9 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   let base_color = get_color(highlight_state, app.user_config.theme);
   let welcome = Block::default()
     .title(Line::from(vec![
-      Span::styled(app.strings().screens.welcome, base_color),
-      Span::styled(" │ ", Style::default().fg(app.user_config.theme.inactive.into())),
-      Span::styled(st.badge, Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
-      Span::styled(
-        format!("  [Save target: {}] ", dl_short),
-        Style::default().fg(app.user_config.theme.hint.into()),
-      ),
+      Span::styled(" Home ", base_color),
+      Span::styled("· ", Style::default().fg(app.user_config.theme.inactive.into())),
+      Span::styled(format!("{} ", st.short_name), Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
     ]))
     .style(app.user_config.theme.base_style())
     .borders(Borders::ALL)
@@ -135,39 +131,12 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   )]));
   changelog_lines.push(Line::from(""));
 
-  // Active Mode & 3-Step Quick Start strip
-  let key_hi = Style::default()
-    .fg(app.user_config.theme.selected.into())
-    .add_modifier(Modifier::BOLD);
+  // Quiet source & save target line (no tutorial wall)
   let dim = Style::default().fg(app.user_config.theme.inactive.into());
-  let body = Style::default().fg(app.user_config.theme.text.into());
   changelog_lines.push(Line::from(vec![
-    Span::styled("Active Mode: ", dim),
-    Span::styled(st.badge, Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
-    Span::styled(format!(" {}   │   Download: ", st.desc), dim),
-    Span::styled(dl_short, Style::default().fg(app.user_config.theme.active.into()).add_modifier(Modifier::BOLD)),
-  ]));
-  changelog_lines.push(Line::from(vec![
-    Span::styled("Quick Start: ", Style::default().fg(app.user_config.theme.active.into()).add_modifier(Modifier::BOLD)),
-    Span::styled("1) [/]", key_hi),
-    Span::styled(" Search & Enter to play   ", body),
-    Span::styled("2) [i]", key_hi),
-    Span::styled(" Switch Mode (YT/Mornye/Spotify/Local)   ", body),
-    Span::styled("3) [s/S]", key_hi),
-    Span::styled(" Save Offline", body),
-  ]));
-  changelog_lines.push(Line::from(vec![
-    Span::styled("More:        ", dim),
-    Span::styled("[T]", key_hi),
-    Span::styled(" Karaoke  ", body),
-    Span::styled("[I]", key_hi),
-    Span::styled(" Import URL  ", body),
-    Span::styled("[Ctrl+s]", key_hi),
-    Span::styled(" Sync Playlists  ", body),
-    Span::styled("[\\]", key_hi),
-    Span::styled(" Server Health  ", body),
-    Span::styled("[?]", key_hi),
-    Span::styled(" Full Help", body),
+    Span::styled(st.short_name, Style::default().fg(st.accent).add_modifier(Modifier::BOLD)),
+    Span::styled("  ·  Save: ", dim),
+    Span::styled(dl_short, Style::default().fg(app.user_config.theme.text.into())),
   ]));
   changelog_lines.push(Line::from(""));
 

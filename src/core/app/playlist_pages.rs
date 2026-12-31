@@ -345,6 +345,18 @@ impl App {
     }
   }
 
+  /// Immediately fires a YouTube live search for the current input without
+  /// clearing an in-flight query or waiting for the 250ms debounce.
+  pub fn submit_live_search_now(&mut self) {
+    let query: String = self.view.input.iter().collect();
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+      return;
+    }
+    self.live_search_loading = true;
+    crate::sources::youtube_search::trigger_query(trimmed, self.search_scope);
+  }
+
   pub fn clear_live_search(&mut self) {
     self.live_search_items.clear();
     self.live_search_suggestions.clear();

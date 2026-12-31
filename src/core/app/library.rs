@@ -1,20 +1,23 @@
 use super::*;
 
 /// Every sidebar row with what it needs; `App::library_rows` is the filtered list.
+/// Ordered in best-practice music player hierarchy (Song List removed; Library holds
+/// all local/Mornye tracks, Favorites holds `F`-liked songs).
 pub(crate) fn library_row_requirements() -> &'static [(LibraryTarget, Requirement)] {
   &[
-    (LibraryTarget::SearchResults, Requirement::None),
     (LibraryTarget::Discover, Requirement::None),
-    (LibraryTarget::LikedSongs, Requirement::None),
-    (LibraryTarget::Playlists, Requirement::None),
-    (LibraryTarget::Stats, Requirement::None),
-    (LibraryTarget::RecentlyPlayed, Requirement::None),
-    (LibraryTarget::Settings, Requirement::None),
+    (LibraryTarget::SearchResults, Requirement::None),
     #[cfg(feature = "local-files")]
     (LibraryTarget::LocalFiles, Requirement::None),
+    (LibraryTarget::LikedSongs, Requirement::None),
+    (LibraryTarget::Playlists, Requirement::None),
+    (LibraryTarget::RecentlyPlayed, Requirement::None),
+    (LibraryTarget::Stats, Requirement::None),
+    (LibraryTarget::ActivityLog, Requirement::None),
     (LibraryTarget::PlaylistSync, Requirement::None),
     #[cfg(feature = "ai-dj")]
     (LibraryTarget::AiDj, Requirement::None),
+    (LibraryTarget::Settings, Requirement::None),
   ]
 }
 
@@ -496,42 +499,20 @@ impl App {
       }
       let mut local_tracks: Vec<crate::core::plugin_api::TrackInfo> = Vec::new();
 
-      // 2. Load downloaded tracks from disk/SQLite (only existing files!)
-      if let Ok(downloaded) = db.list_downloaded_tracks() {
-        for (i, d) in downloaded.into_iter().enumerate() {
-          let file_path = std::path::Path::new(&d.file_path);
-          if !file_path.exists() {
-            continue;
-          }
-          let uri = url::Url::from_file_path(file_path)
-            .map(|u| u.to_string())
-            .unwrap_or_else(|_| format!("file://{}", d.file_path));
-          local_tracks.push(crate::core::plugin_api::TrackInfo {
-            uri: Some(uri),
-            name: d.title,
-            artists: vec![d.artist],
-            album: d.album.unwrap_or_default(),
-            duration_ms: d.duration_ms,
-            id: Some(d.source_track_id),
-            album_id: None,
-            artist_refs: Vec::new(),
-            is_playable: true,
-            is_local: true,
-            track_number: (i + 1) as u32,
-            explicit: false,
-            image_url: d.cover_art_url,
-            release_date: None,
-            generated_name: None,
-          });
-        }
-      }
-
-      // 2. Load synced Liked Songs from database if available
-      let liked_candidates = ["spotify:personal:liked_songs", "liked_songs", "collection:tracks"];
+      // Keep Local Favorites and Spotify Liked Songs strictly separate.
+      let target_id = if self.active_source == Source::Spotify {
+        "spotify:personal:liked_songs"
+      } else {
+        "local:playlist:favorites"
+      };
+      let liked_candidates = [target_id];
       for cand in &liked_candidates {
         if let Ok(tracks) = db.get_playlist_tracks(cand) {
           for t in tracks {
-            if !local_tracks.iter().any(|existing| existing.id.as_deref() == Some(&t.source_track_id) || existing.uri.as_deref() == Some(&t.source_track_id)) {
+            if !local_tracks.iter().any(|existing| {
+              existing.id.as_deref() == Some(&t.source_track_id)
+                || existing.uri.as_deref() == Some(&t.source_track_id)
+            }) {
               local_tracks.push(crate::core::plugin_api::TrackInfo {
                 uri: Some(t.source_track_id.clone()),
                 name: t.clean_title,
@@ -646,6 +627,9 @@ impl App {
       LibraryTarget::Stats => {
         self.reload_stats();
         self.push_navigation_stack(RouteId::Stats, ActiveBlock::Stats);
+      }
+      LibraryTarget::ActivityLog => {
+        self.push_navigation_stack(RouteId::ActivityLog, ActiveBlock::ActivityLog);
       }
       LibraryTarget::PlaylistSync => {
         self.push_navigation_stack(RouteId::PlaylistSync, ActiveBlock::PlaylistSync);

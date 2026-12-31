@@ -18,8 +18,11 @@ impl Default for App {
       },
       album_table_context: AlbumTableContext::Full,
       discover_shelves: None,
+      discover_tracks: std::collections::HashMap::new(),
       discover_loading: false,
       discover_view: DiscoverView::default(),
+      activity_log: std::collections::VecDeque::new(),
+      next_activity_id: 0,
       search_liked_view: Vec::new(),
       liked_marks_view: Vec::new(),
       #[cfg(feature = "gui")]
@@ -347,10 +350,12 @@ impl App {
       .strings();
     // A saved Apple Music scope can outlive the build that offered it. Restore
     // only a source the current picker can select, keeping both mirrors in sync.
+    let has_saved_oauth = cfg!(not(test))
+      && crate::sources::lossless_relay::spotify_cookie_sync::has_saved_spotify_oauth();
+    let spotify_connected = spotify_connected || has_saved_oauth;
     let sources = Source::picker_sources();
     if !sources.contains(&runtime_state.active_source)
       || (!spotify_connected && runtime_state.active_source == Source::Spotify)
-      || (!spotify_connected && runtime_state.active_source == Source::Local)
     {
       runtime_state.active_source = Source::YouTube;
     }
@@ -471,7 +476,7 @@ mod tests {
   fn saved_source_is_preserved_when_the_current_picker_offers_it() {
     for &source in Source::picker_sources() {
       let app = app_restoring(source);
-      let expected = if matches!(source, Source::Spotify | Source::Local) {
+      let expected = if source == Source::Spotify {
         Source::YouTube
       } else {
         source

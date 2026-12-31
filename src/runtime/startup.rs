@@ -226,9 +226,14 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
   // Never displaces a message something else just set (they are more urgent
   // than this notice). A Spotify browse scope with no session comes second:
   // say so once, before the first key press reaches the auth gate.
+  // Restore saved Spotify OAuth session across restarts without blocking startup.
+  let has_saved_oauth = cfg!(not(test))
+    && crate::sources::lossless_relay::spotify_cookie_sync::has_saved_spotify_oauth();
   {
     let mut app_mut = app.lock().await;
-    if spotify.is_none() && app_mut.active_source == crate::core::source::Source::Spotify {
+    if has_saved_oauth {
+      app_mut.spotify_connected = true;
+    } else if spotify.is_none() && app_mut.active_source == crate::core::source::Source::Spotify {
       app_mut.active_source = crate::core::source::Source::YouTube;
     }
     if app_mut.status_message().is_none() {
@@ -236,6 +241,36 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
         app_mut.set_status_message(message, 15);
       }
     }
+  }
+  #[cfg(not(test))]
+  if has_saved_oauth {
+    let app_for_oauth = Arc::clone(&app);
+    tokio::spawn(async move {
+      match crate::infra::spotify::credentials::refresh_saved_spotify_oauth().await {
+        Ok(Some(_)) => {
+          let mut g = app_for_oauth.lock().await;
+          g.spotify_connected = true;
+          g.push_activity(
+            crate::core::app::ActivityCategory::Sync,
+            crate::core::app::ActivityStatus::Done,
+            "Spotify session restored",
+          );
+        }
+        Ok(None) => {
+          let mut g = app_for_oauth.lock().await;
+          g.spotify_connected = false;
+        }
+        Err(e) => {
+          log::warn!("Spotify OAuth background refresh failed: {e}");
+          let mut g = app_for_oauth.lock().await;
+          g.push_activity(
+            crate::core::app::ActivityCategory::Sync,
+            crate::core::app::ActivityStatus::Failed,
+            format!("Spotify session refresh failed: {e}"),
+          );
+        }
+      }
+    });
   }
 
   let history_collector = crate::infra::history::spawn_history_collector(Arc::clone(&app));

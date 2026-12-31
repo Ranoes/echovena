@@ -140,6 +140,59 @@ impl App {
     self.view.lyrics_view.reset();
   }
 
+  /// Upgrade the active karaoke timeline if `timeline` has a strictly higher
+  /// sync tier rank (TTML/Syllable > Sync/Line > Static/Unsynced) or if no
+  /// timeline is currently loaded. Preserves user `timing_offset_ms` so
+  /// mid-song async upgrades are seamless.
+  pub(crate) fn upgrade_karaoke_timeline(
+    &mut self,
+    timeline: crate::lyrics::KaraokeTimeline,
+  ) -> bool {
+    let current_rank = self
+      .view
+      .active_karaoke_timeline
+      .as_ref()
+      .map(|t| t.sync_type.rank())
+      .unwrap_or(0);
+    if timeline.sync_type.rank() <= current_rank {
+      return false;
+    }
+    let lines: Vec<(u128, String)> = timeline
+      .lines
+      .iter()
+      .map(|l| (l.start_time_ms.max(0) as u128, l.text.clone()))
+      .collect();
+    let synced = timeline.sync_type != crate::lyrics::SyncType::Unsynced;
+    self.set_lyrics(LyricsStatus::Found, Some(lines), synced);
+    self.view.active_karaoke_timeline = Some(timeline);
+    true
+  }
+
+  /// Clear any previous track's lyrics immediately on track switch or manual
+  /// refetch so stale lyrics never carry over and the UI displays loading state.
+  pub(crate) fn begin_lyrics_loading(&mut self) {
+    self.view.active_karaoke_timeline = None;
+    self.view.lyrics_view.reset();
+    self.set_lyrics(LyricsStatus::Loading, None, false);
+  }
+
+  /// Mark lyrics as not found only if no timeline arrived meanwhile.
+  pub(crate) fn set_lyrics_not_found(&mut self) {
+    if self.view.active_karaoke_timeline.is_none() {
+      self.set_lyrics(LyricsStatus::NotFound, None, false);
+    }
+  }
+
+  /// Cycles the active lyric provider/tier (`Auto` -> `Embedded TTML` -> `Lastwave TTML`
+  /// -> `AMLL TTML` -> `Synced` -> `Static`) and triggers an immediate refetch.
+  pub fn cycle_lyric_provider(&mut self) {
+    self.view.karaoke_provider_index =
+      (self.view.karaoke_provider_index + 1) % crate::core::app::LYRIC_PROVIDERS.len();
+    let provider_name = crate::core::app::LYRIC_PROVIDERS[self.view.karaoke_provider_index];
+    self.set_status_message(format!("Lyrics provider: {provider_name}"), 3);
+    self.dispatch(crate::infra::network::IoEvent::RefetchKaraokeLyrics { force: true });
+  }
+
   /// Playback progress adjusted by the user's lyric timing nudge, for
   /// matching against lyric timestamps.
   pub fn lyric_progress_ms(&self) -> u128 {

@@ -177,8 +177,32 @@ impl UserNetwork for Network {
         return;
       }
     }
-    let yt_shelves = self.fetch_youtube_discover_shelves().await;
-    self.finish_made_for_you(Ok(yt_shelves)).await;
+    let current_seed = {
+      #[cfg(feature = "youtube")]
+      {
+        let guard = self.app.lock().await;
+        guard.youtube_playback.as_ref().and_then(|yt| {
+          yt.current().map(|t| {
+            let vid = t.id.clone()
+              .or_else(|| t.uri.as_deref().and_then(crate::infra::youtube::extract_youtube_video_id))
+              .unwrap_or_default();
+            (vid, t.name.clone(), t.artists.join(", "))
+          })
+        })
+      }
+      #[cfg(not(feature = "youtube"))]
+      {
+        None
+      }
+    };
+    let personalized = crate::sources::discover_engine::build_personalized_discover(current_seed).await;
+    let shelves = if personalized.shelves.is_empty() {
+      self.fetch_youtube_discover_shelves().await
+    } else {
+      self.app.lock().await.set_discover_tracks(personalized.tracks_by_uri);
+      personalized.shelves
+    };
+    self.finish_made_for_you(Ok(shelves)).await;
   }
 
   async fn fetch_youtube_discover_shelves(&self) -> Vec<DiscoverShelf> {

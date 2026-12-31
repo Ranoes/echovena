@@ -572,27 +572,29 @@ pub enum LibraryTarget {
   AiDj,
   SearchResults,
   Playlists,
+  ActivityLog,
   Settings,
 }
 
 impl LibraryTarget {
   /// Every target, in the order of `library_row_requirements()`.
   #[cfg(test)]
-  pub const ALL: [LibraryTarget; 14] = [
+  pub const ALL: [LibraryTarget; 15] = [
     LibraryTarget::Discover,
-    LibraryTarget::RecentlyPlayed,
-    LibraryTarget::Friends,
-    LibraryTarget::Stats,
-    LibraryTarget::PlaylistSync,
+    LibraryTarget::SearchResults,
+    LibraryTarget::LocalFiles,
     LibraryTarget::LikedSongs,
+    LibraryTarget::Playlists,
+    LibraryTarget::RecentlyPlayed,
+    LibraryTarget::Stats,
+    LibraryTarget::ActivityLog,
+    LibraryTarget::PlaylistSync,
+    LibraryTarget::Settings,
     LibraryTarget::Albums,
     LibraryTarget::Artists,
     LibraryTarget::Podcasts,
-    LibraryTarget::LocalFiles,
+    LibraryTarget::Friends,
     LibraryTarget::AiDj,
-    LibraryTarget::SearchResults,
-    LibraryTarget::Playlists,
-    LibraryTarget::Settings,
   ];
 
   /// The sidebar label in the selected language.
@@ -604,7 +606,8 @@ impl LibraryTarget {
       LibraryTarget::Friends => sidebar.friends,
       LibraryTarget::Stats => sidebar.stats,
       LibraryTarget::PlaylistSync => sidebar.playlist_sync,
-      LibraryTarget::LikedSongs => sidebar.song_list,
+      LibraryTarget::LikedSongs => "Favorites",
+      LibraryTarget::ActivityLog => "Activity Log",
       LibraryTarget::Albums => sidebar.albums,
       LibraryTarget::Artists => sidebar.artists,
       LibraryTarget::Podcasts => sidebar.podcasts,

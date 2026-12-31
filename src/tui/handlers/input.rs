@@ -177,23 +177,29 @@ pub fn handler(key: Key, app: &mut App) {
             app.active_source,
             crate::core::source::Source::YouTube | crate::core::source::Source::LosslessRelay
           );
-          if use_live_youtube && !app.live_search_items.is_empty() {
-            let tracks: Vec<TrackInfo> = app.live_search_items.iter().map(|it| it.to_track_info()).collect();
-            let total = tracks.len() as u32;
-            let res = crate::core::app::SearchResult {
-              tracks: Some(crate::core::pagination::Paged {
-                items: tracks,
-                limit: total,
-                total,
-                offset: 0,
-                next: None,
-                previous: None,
-              }),
-              ..Default::default()
-            };
-            app.set_search_results(res);
-            let idx = app.live_search_selected_index.min(app.live_search_items.len().saturating_sub(1));
-            app.view.search_selected_tracks_index = Some(idx);
+          if use_live_youtube {
+            let trimmed = input_str.trim();
+            if !app.live_search_loading && !app.live_search_items.is_empty() {
+              let tracks: Vec<TrackInfo> = app.live_search_items.iter().map(|it| it.to_track_info()).collect();
+              let total = tracks.len() as u32;
+              let res = crate::core::app::SearchResult {
+                tracks: Some(crate::core::pagination::Paged {
+                  items: tracks,
+                  limit: total,
+                  total,
+                  offset: 0,
+                  next: None,
+                  previous: None,
+                }),
+                ..Default::default()
+              };
+              app.set_search_results(res);
+              let idx = app.live_search_selected_index.min(app.live_search_items.len().saturating_sub(1));
+              app.view.search_selected_tracks_index = Some(idx);
+            } else if !trimmed.is_empty() {
+              // Never abort an in-flight search on Enter: kick it immediately and wait on Search screen.
+              app.submit_live_search_now();
+            }
             app.view.search_selected_block = SearchResultBlock::SongSearch;
             app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
             app.set_current_route_state(

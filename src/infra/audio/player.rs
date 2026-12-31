@@ -67,6 +67,83 @@ use rodio::{Decoder, Player};
 
 use super::volume_gain;
 
+fn transcode_local_for_playback(path: &Path) -> Result<std::path::PathBuf> {
+  use std::collections::hash_map::DefaultHasher;
+  use std::hash::{Hash, Hasher};
+
+  let meta = std::fs::metadata(path).context("stat local audio file")?;
+  let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+  let modified_secs = meta
+    .modified()
+    .ok()
+    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    .map(|d| d.as_secs())
+    .unwrap_or(0);
+
+  let mut hasher = DefaultHasher::new();
+  canon.hash(&mut hasher);
+  meta.len().hash(&mut hasher);
+  modified_secs.hash(&mut hasher);
+  let key = format!("{:016x}", hasher.finish());
+
+  let cache_dir = crate::core::paths::audio_cache_dir()
+    .unwrap_or_else(std::env::temp_dir)
+    .join("decoded");
+  let _ = std::fs::create_dir_all(&cache_dir);
+  let cached_path = cache_dir.join(format!("{key}.flac"));
+  if cached_path.is_file()
+    && std::fs::metadata(&cached_path)
+      .map(|m| m.len() > 1024)
+      .unwrap_or(false)
+  {
+    return Ok(cached_path);
+  }
+
+  #[cfg(feature = "youtube")]
+  let ffmpeg_bin = crate::infra::youtube::find_ffmpeg_dir()
+    .map(|d| d.join("ffmpeg"))
+    .unwrap_or_else(|| std::path::PathBuf::from("ffmpeg"));
+  #[cfg(not(feature = "youtube"))]
+  let ffmpeg_bin = std::path::PathBuf::from("ffmpeg");
+
+  let stage_path = cache_dir.join(format!("stage_{}_{}.flac", std::process::id(), key));
+  let mut cmd = std::process::Command::new(&ffmpeg_bin);
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+  }
+  cmd
+    .arg("-hide_banner")
+    .arg("-loglevel")
+    .arg("error")
+    .arg("-y")
+    .arg("-i")
+    .arg(path)
+    .arg("-vn")
+    .arg("-c:a")
+    .arg("flac")
+    .arg(&stage_path);
+
+  let status = cmd
+    .status()
+    .context("running ffmpeg to decode unsupported local audio format")?;
+  let valid = status.success()
+    && std::fs::metadata(&stage_path)
+      .map(|m| m.len() > 1024)
+      .unwrap_or(false);
+  if !valid {
+    let _ = std::fs::remove_file(&stage_path);
+    anyhow::bail!("ffmpeg transcode failed for {}", path.display());
+  }
+
+  if std::fs::rename(&stage_path, &cached_path).is_err() {
+    std::fs::copy(&stage_path, &cached_path).context("copying transcoded flac to cache")?;
+    let _ = std::fs::remove_file(&stage_path);
+  }
+  Ok(cached_path)
+}
+
 /// An audio player for local files, driving the system default output device.
 ///
 /// Cheap to hold behind an `Arc`: the heavy `MixerDeviceSink` lives on a
@@ -453,11 +530,23 @@ impl LocalPlayer {
       .with_context(|| format!("opening audio file {}", path.display()))?;
 
     // On decode error we return with the sink already empty (no old track
-    // playing); on success we append the new source below. The decode is
-    // long enough for the tick to have reopened the device, or for a later
-    // stage to have taken the sink; `append_for_stage` refuses both.
-    let decoder = Decoder::new(BufReader::new(file))
-      .with_context(|| format!("decoding audio file {}", path.display()))?;
+    // playing); on success we append the new source below. For containers that
+    // rodio/symphonia lacks a decoder for (e.g. Ogg Opus `.opus`), transparently
+    // transcode to a cached clean `.flac` via ffmpeg and retry once.
+    let decoder = match Decoder::new(BufReader::new(file)) {
+      Ok(d) => d,
+      Err(orig_err) => {
+        if let Ok(fixed_path) = transcode_local_for_playback(path) {
+          let fixed_file = std::fs::File::open(&fixed_path)
+            .with_context(|| format!("opening transcoded file {}", fixed_path.display()))?;
+          Decoder::new(BufReader::new(fixed_file))
+            .with_context(|| format!("decoding transcoded audio file {}", fixed_path.display()))?
+        } else {
+          return Err(orig_err)
+            .with_context(|| format!("decoding audio file {}", path.display()));
+        }
+      }
+    };
 
     self.append_for_stage(stage, &sink, decoder)
   }

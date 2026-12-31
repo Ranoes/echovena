@@ -1717,23 +1717,18 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
 pub fn draw_device_list(f: &mut Frame<'_>, app: &App) {
   let [instructions_area, panels_area] = f.area().layout(
     &Layout::vertical([
-      Constraint::Length(6),
+      Constraint::Length(2),
       Constraint::Min(Source::picker_sources().len() as u16 + 2),
     ])
     .margin(2),
   );
 
-  let instructions_text: Vec<Line> = vec![
-    Line::from(Span::styled(
-      "EchoVena Audio Source & Offline Downloader Configuration",
-      Style::default().fg(app.user_config.theme.active.into()).add_modifier(Modifier::BOLD),
-    )),
-    Line::from(Span::raw("Streaming Source (Left) selects the playback backend. Download Source (Right) targets the 1-key offline archiver ('s'/'S').")),
-    Line::from(Span::styled(
-      "[Tab / h / l] Switch Panel   |   [j / k] Move Cursor   |   [Enter] Select Active   |   [Esc / q] Close",
-      Style::default().fg(app.user_config.theme.hint.into()),
-    )),
-  ];
+  let instructions_text: Vec<Line> = vec![Line::from(Span::styled(
+    "Audio Source & Download Target",
+    Style::default()
+      .fg(app.user_config.theme.active.into())
+      .add_modifier(Modifier::BOLD),
+  ))];
 
   let instructions = Paragraph::new(instructions_text)
     .style(Style::default().fg(app.user_config.theme.text.into()))
@@ -1765,7 +1760,7 @@ pub fn draw_device_list(f: &mut Frame<'_>, app: &App) {
       let is_active = *s == app.active_source;
       let st = super::util::source_theme(*s);
       let marker = if is_active { "●" } else { " " };
-      let suffix = if is_active { " (Active Stream)" } else { "" };
+      let suffix = "";
       let badge_style = Style::default().fg(st.accent).add_modifier(Modifier::BOLD);
       let name_style = if is_active {
         Style::default()
@@ -2503,8 +2498,8 @@ mod tests {
       "both working download sources should render: {content}"
     );
     assert!(
-      content.contains("(Active Stream)"),
-      "the active source should be marked: {content}"
+      content.contains("●"),
+      "the active source should be marked with ●: {content}"
     );
     // Spotify Connect devices panel is removed in EchoVena
     assert!(
@@ -2542,7 +2537,7 @@ mod tests {
     app.user_config.keys.manage_devices = Key::Char('D');
     let content = render_picker(&app, 120, 40);
     assert!(
-      content.contains("EchoVena Audio Source & Offline Downloader Configuration"),
+      content.contains("Audio Source & Download Target"),
       "dual-pane source configuration header should render: {content}"
     );
   }
@@ -2675,7 +2670,7 @@ mod tests {
       .collect::<Vec<_>>()
       .join("\n");
     assert!(
-      text.contains("[Tab / h / l] Switch Panel") && text.contains("[j / k] Move Cursor"),
+      text.contains("Streaming Source") && text.contains("Download Source"),
       "{text}"
     );
   }

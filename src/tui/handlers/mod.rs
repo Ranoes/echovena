@@ -1,3 +1,4 @@
+mod activity_log;
 #[cfg(feature = "ai-dj")]
 mod ai_dj;
 mod album_list;
@@ -134,12 +135,112 @@ pub fn handle_paste(text: String, app: &mut App) {
 }
 
 pub fn handle_app(key: Key, app: &mut App) {
+  // Update reminder pop-out modal intercepts keys before everything else.
+  if app.view.update_prompt.is_some() {
+    match key {
+      Key::Esc | Key::Enter | Key::Char('q') => {
+        app.view.update_prompt = None;
+      }
+      Key::Char('j') | Key::Down => {
+        if let Some(prompt) = app.view.update_prompt.as_mut() {
+          let max_scroll = prompt.release_notes.len().saturating_sub(1) as u16;
+          prompt.scroll = prompt.scroll.saturating_add(1).min(max_scroll);
+        }
+      }
+      Key::Char('k') | Key::Up => {
+        if let Some(prompt) = app.view.update_prompt.as_mut() {
+          prompt.scroll = prompt.scroll.saturating_sub(1);
+        }
+      }
+      Key::Char('c') | Key::Char('y') => {
+        if let Some(prompt) = app.view.update_prompt.as_mut() {
+          let cmd = prompt.upgrade_command.clone();
+          let copied = app
+            .clipboard
+            .as_mut()
+            .is_some_and(|clipboard| clipboard.set_text(cmd.clone()).is_ok());
+          prompt.copied = copied;
+          if copied {
+            app.set_status_message(format!("Copied upgrade command: {}", cmd), 4);
+          } else {
+            app.set_status_message("Clipboard not available", 4);
+          }
+        }
+      }
+      Key::Char('s') => {
+        if let Some(prompt) = app.view.update_prompt.take() {
+          #[cfg(feature = "self-update")]
+          crate::cli::dismiss_update_version(&prompt.latest_version);
+          app.set_status_message(format!("Skipped update reminder for v{}", prompt.latest_version), 4);
+        }
+      }
+      _ => {}
+    }
+    return;
+  }
+
   // Normalize o / O to Enter when not in text input mode
   let key = if !is_input_mode(app) && matches!(key, Key::Char('o') | Key::Char('O')) {
     Key::Enter
   } else {
     key
   };
+
+  // Library CRUD modal / inline filter intercept keys before globals.
+  if app.view.library_crud_modal.is_some() {
+    local_browser::handle_crud_modal(key, app);
+    return;
+  }
+  if app.view.library_filter_editing {
+    local_browser::handle_inline_filter(key, app);
+    return;
+  }
+
+  // Save-to-Library pop-out menu (`s`): intercept keys when visible.
+  if app.view.save_menu_visible {
+    match key {
+      Key::Esc | Key::Char('q') | Key::Char('s') => {
+        app.view.save_menu_visible = false;
+      }
+      k if k == app.user_config.keys.back => {
+        app.view.save_menu_visible = false;
+      }
+      Key::Char('j') | Key::Down => {
+        app.view.save_menu_index = (app.view.save_menu_index + 1) % 4;
+      }
+      Key::Char('k') | Key::Up => {
+        app.view.save_menu_index = (app.view.save_menu_index + 3) % 4;
+      }
+      Key::Char('1') => {
+        app.view.save_menu_visible = false;
+        handle_save_playing_track(app);
+      }
+      Key::Char('2') => {
+        app.view.save_menu_visible = false;
+        handle_save_playing_album(app);
+      }
+      Key::Char('3') => {
+        app.view.save_menu_visible = false;
+        handle_save_highlighted_track(app);
+      }
+      Key::Char('4') => {
+        app.view.save_menu_visible = false;
+        handle_save_album_or_playlist(app);
+      }
+      Key::Enter => {
+        let choice = app.view.save_menu_index;
+        app.view.save_menu_visible = false;
+        match choice {
+          0 => handle_save_playing_track(app),
+          1 => handle_save_playing_album(app),
+          2 => handle_save_highlighted_track(app),
+          _ => handle_save_album_or_playlist(app),
+        }
+      }
+      _ => {}
+    }
+    return;
+  }
 
   // Relay Health modal: intercept keys when visible.
   if app.view.relay_status_visible {
@@ -178,15 +279,8 @@ pub fn handle_app(key: Key, app: &mut App) {
         app.view.karaoke_show_romanization = app.view.karaoke_display_mode != crate::core::app::LyricsDisplayMode::Original;
         app.set_status_message(format!("Lyrics Mode: {}", app.view.karaoke_display_mode.label()), 3);
       }
-      Key::Char('P') => {
-        app.view.karaoke_provider_index =
-          (app.view.karaoke_provider_index + 1) % crate::core::app::LYRIC_PROVIDERS.len();
-        let provider_name = crate::core::app::LYRIC_PROVIDERS[app.view.karaoke_provider_index];
-        app.set_status_message(
-          format!("Switched Lyric Provider to {} — re-fetching...", provider_name),
-          4,
-        );
-        app.dispatch(crate::infra::network::IoEvent::RefetchKaraokeLyrics { force: true });
+      Key::Char('v') | Key::Char('P') => {
+        app.cycle_lyric_provider();
       }
       Key::Ctrl('r') => {
         app.set_status_message("Re-fetching lyrics via auto waterfall...".to_string(), 4);
@@ -528,6 +622,14 @@ pub fn handle_app(key: Key, app: &mut App) {
     return;
   }
 
+  // Inside Library (`LocalBrowser`), give CRUD keys (`a`, `r`, `/`) priority over global shortcuts.
+  if app.get_current_route().active_block == ActiveBlock::LocalBrowser
+    && matches!(key, Key::Char('a') | Key::Char('r') | Key::Char('/'))
+  {
+    local_browser::handler(key, app);
+    return;
+  }
+
   if app.maybe_activate_open_settings_fallback(key) {
     app.open_settings_screen();
     if app.pending_keybinding_persist_key().is_some() {
@@ -832,7 +934,8 @@ pub fn handle_app(key: Key, app: &mut App) {
       {
         handle_block_events(key, app);
       } else {
-        handle_save_highlighted_track(app);
+        app.view.save_menu_visible = true;
+        app.view.save_menu_index = 0;
       }
     }
     Key::Char('S') => {
@@ -857,10 +960,8 @@ pub fn handle_app(key: Key, app: &mut App) {
           && app.get_current_route().active_block == ActiveBlock::SearchResultBlock)
       {
         handle_block_events(key, app);
-      } else if app.active_source == crate::core::source::Source::Local {
-        app.set_status_message("Like isn't available for Local Files", 4);
       } else {
-        app.apply(Action::ToggleSaveCurrentItem);
+        toggle_favorite_track(app);
       }
     }
     _ if key == app.user_config.keys.generate_recap => {
@@ -877,15 +978,15 @@ pub fn handle_app(key: Key, app: &mut App) {
         app.apply(Action::RunPlaylistSync);
       }
     }
-    // Resize sidebar: { decreases, } increases width
-    Key::Char('{') => {
+    // Resize panels with Shift+h/j/k/l (keep { } ( ) | aliases)
+    Key::Char('H') | Key::Char('{') => {
       if is_input_mode(app) {
         handle_block_events(key, app);
       } else {
         resize::decrease_sidebar_width(app);
       }
     }
-    Key::Char('}') => {
+    Key::Char('L') | Key::Char('}') => {
       if is_input_mode(app) {
         handle_block_events(key, app);
       } else {
@@ -893,8 +994,7 @@ pub fn handle_app(key: Key, app: &mut App) {
       }
     }
     // Resize playbar or library/playlist split depending on hovered pane:
-    // ( decreases height, ) increases height
-    Key::Char('(') => {
+    Key::Char('J') | Key::Char('(') => {
       if is_input_mode(app) {
         handle_block_events(key, app);
       } else {
@@ -904,7 +1004,7 @@ pub fn handle_app(key: Key, app: &mut App) {
         }
       }
     }
-    Key::Char(')') => {
+    Key::Char('K') | Key::Char(')') => {
       if is_input_mode(app) {
         handle_block_events(key, app);
       } else {
@@ -1223,6 +1323,227 @@ pub fn handle_save_playing_track(app: &mut App) {
   }
 }
 
+fn spawn_archive_album_by_query(
+  app: &mut App,
+  album_name: String,
+  artist: String,
+  album_id: Option<String>,
+) {
+  let clean_album = album_name.trim().to_string();
+  let clean_artist = artist.trim().to_string();
+  if clean_album.is_empty() && album_id.is_none() {
+    app.set_status_message("No album metadata found for track".to_string(), 3);
+    return;
+  }
+  let display = if clean_album.is_empty() {
+    "Album".to_string()
+  } else {
+    clean_album.clone()
+  };
+  let dl_source = app.active_download_source;
+  app.set_status_message(
+    format!("Resolving album '{display}' [{}]...", dl_source.label()),
+    4,
+  );
+  tokio::spawn(async move {
+    let mut tracks_to_save: Vec<crate::sources::lossless_relay::db::PlaylistTrack> = Vec::new();
+    let mut resolved_title = display.clone();
+
+    if let Some(ref aid) = album_id {
+      if aid.starts_with("spotify:album:") || (aid.len() == 22 && !aid.starts_with("MPRE") && !aid.starts_with("OLAK")) {
+        let sp_id = aid.strip_prefix("spotify:album:").unwrap_or(aid);
+        let scraper = crate::sources::lossless_relay::spotify_scraper::SpotifyScraper::new();
+        if let Ok((pl, tracks)) = scraper.fetch_album(sp_id).await {
+          resolved_title = pl.title;
+          tracks_to_save = tracks;
+        }
+      } else if aid.starts_with("MPRE") || aid.starts_with("OLAK") {
+        let importer = crate::sources::lossless_relay::youtube_importer::YouTubeImporter::new();
+        if let Ok((title, _artist, _yr, _cover, tracks)) = importer.fetch_innertube_album(aid).await {
+          resolved_title = title;
+          tracks_to_save = tracks
+            .iter()
+            .enumerate()
+            .map(|(pos, t)| {
+              crate::sources::lossless_relay::archiver::track_info_to_playlist_track(
+                t,
+                pos,
+                &resolved_title,
+              )
+            })
+            .collect();
+        }
+      }
+    }
+
+    if tracks_to_save.is_empty() && !clean_album.is_empty() {
+      let query = format!("{} {}", clean_artist, clean_album).trim().to_string();
+      let client = crate::sources::youtube_search::InnerTubeClient::new();
+      if let Ok(results) = client
+        .search(&query, crate::sources::youtube_search::SearchScope::Album)
+        .await
+      {
+        if let Some(bid) = results
+          .into_iter()
+          .find(|it| {
+            it.scope == crate::sources::youtube_search::SearchScope::Album
+              && it.playlist_id.is_some()
+          })
+          .and_then(|it| it.playlist_id)
+        {
+          let importer = crate::sources::lossless_relay::youtube_importer::YouTubeImporter::new();
+          if let Ok((title, _artist, _yr, _cover, tracks)) =
+            importer.fetch_innertube_album(&bid).await
+          {
+            resolved_title = title;
+            tracks_to_save = tracks
+              .iter()
+              .enumerate()
+              .map(|(pos, t)| {
+                crate::sources::lossless_relay::archiver::track_info_to_playlist_track(
+                  t,
+                  pos,
+                  &resolved_title,
+                )
+              })
+              .collect();
+          }
+        }
+      }
+    }
+
+    if tracks_to_save.is_empty() {
+      log::warn!("Could not resolve album '{display}' ({clean_artist}) to archive");
+      return;
+    }
+
+    // Normalize contiguous 0-based positions and album name before archiving.
+    for (pos, t) in tracks_to_save.iter_mut().enumerate() {
+      t.position = pos as i64;
+      if t.album.as_deref().is_none_or(|a| a.trim().is_empty()) {
+        t.album = Some(resolved_title.clone());
+      }
+    }
+
+    if let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() {
+      if let Some(root) = crate::core::paths::music_archive_dir() {
+        let mut archived_paths = Vec::new();
+        for t in &tracks_to_save {
+          if let Ok(path) =
+            crate::sources::lossless_relay::archiver::resolve_and_archive_track_with_source(
+              &db, t, &root, dl_source,
+            )
+            .await
+          {
+            archived_paths.push(path);
+          }
+        }
+        let _ = crate::sources::lossless_relay::archiver::generate_m3u8_playlist_to(
+          &resolved_title,
+          &tracks_to_save,
+          &archived_paths,
+          &root,
+        );
+      }
+    }
+  });
+}
+
+/// Archives the currently playing track's album/context (Save Menu option 2).
+pub fn handle_save_playing_album(app: &mut App) {
+  let Some(track) = resolve_currently_playing_playlist_track(app) else {
+    app.set_status_message("No track is currently playing".to_string(), 3);
+    return;
+  };
+  let album_name = track.album.clone().unwrap_or_default();
+  if album_name.trim().is_empty() {
+    app.set_status_message("Playing track has no album metadata".to_string(), 3);
+    return;
+  }
+  spawn_archive_album_by_query(app, album_name, track.artist, None);
+}
+
+/// Toggles a track in local Favorites (`local:playlist:favorites`) across all sources (`F`).
+pub fn toggle_favorite_track(app: &mut App) {
+  let active = app.get_current_route().active_block;
+  let from_cursor = match active {
+    ActiveBlock::TrackTable => app
+      .track_table
+      .tracks
+      .get(app.view.track_table_index)
+      .map(|t| {
+        crate::sources::lossless_relay::archiver::track_info_to_playlist_track(
+          t,
+          app.view.track_table_index,
+          "local:playlist:favorites",
+        )
+      }),
+    ActiveBlock::SearchResultBlock => app.selected_live_search_item().map(|item| {
+      let ti = item.to_track_info();
+      crate::sources::lossless_relay::archiver::track_info_to_playlist_track(
+        &ti,
+        0,
+        "local:playlist:favorites",
+      )
+    }),
+    ActiveBlock::RecentlyPlayed => app
+      .recently_played
+      .as_ref()
+      .and_then(|r| r.items.get(app.view.recently_played_index))
+      .map(|t| {
+        crate::sources::lossless_relay::archiver::track_info_to_playlist_track(
+          t,
+          app.view.recently_played_index,
+          "local:playlist:favorites",
+        )
+      }),
+    _ => None,
+  };
+
+  let Some(mut track) = from_cursor.or_else(|| resolve_currently_playing_playlist_track(app)) else {
+    app.set_status_message("No track to favorite", 3);
+    return;
+  };
+  track.playlist_id = "local:playlist:favorites".to_string();
+
+  let Ok(db) = crate::sources::lossless_relay::db::Database::open_default() else {
+    app.set_error_status_message("Database unavailable", 3);
+    return;
+  };
+
+  let _ = db.upsert_imported_playlist(&crate::sources::lossless_relay::db::ImportedPlaylist {
+    id: "local:playlist:favorites".to_string(),
+    platform: "local".to_string(),
+    title: "Favorites".to_string(),
+    author: Some("local".to_string()),
+    source_url: "local:playlist:favorites".to_string(),
+    cover_art_url: None,
+    snapshot_id: None,
+    track_count: 0,
+    last_synced_at: chrono::Utc::now().timestamp(),
+  });
+
+  let existing = db
+    .get_playlist_tracks("local:playlist:favorites")
+    .unwrap_or_default();
+  let already_fav = existing
+    .iter()
+    .any(|t| t.source_track_id == track.source_track_id);
+
+  if already_fav {
+    let _ = db.remove_playlist_track("local:playlist:favorites", &track.source_track_id);
+    app.liked_song_ids_set_mut().remove(&track.source_track_id);
+    app.set_status_message(format!("Removed from Local Favorites: {}", track.clean_title), 3);
+  } else {
+    track.position = existing.len() as i64;
+    let _ = db.add_playlist_track(&track);
+    app
+      .liked_song_ids_set_mut()
+      .insert(track.source_track_id.clone());
+    app.set_status_message(format!("Added to Local Favorites: {}", track.clean_title), 3);
+  }
+}
+
 /// Archives the entire open or currently playing album or playlist (`z`).
 pub fn handle_save_album_or_playlist(app: &mut App) {
   let active = app.get_current_route().active_block;
@@ -1279,7 +1600,52 @@ pub fn handle_save_album_or_playlist(app: &mut App) {
           })
           .collect();
       }
-      crate::core::app::SearchDrilldown::None => {}
+      crate::core::app::SearchDrilldown::None => {
+        // Resolve the highlighted search result's album instead of falling through
+        // to the full search results list or stale track table.
+        if let Some(item) = app.live_search_items.get(app.live_search_selected_index).cloned() {
+          if item.scope == crate::sources::youtube_search::SearchScope::Album {
+            spawn_archive_album_by_query(app, item.title, item.artist, item.playlist_id);
+          } else {
+            let alb = item.album.unwrap_or_default();
+            spawn_archive_album_by_query(app, alb, item.artist, None);
+          }
+          return;
+        }
+        match app.view.search_selected_block {
+          crate::core::app::SearchResultBlock::AlbumSearch => {
+            if let Some(alb) = app
+              .view
+              .search_selected_album_index
+              .and_then(|idx| app.search_results().albums.as_ref().and_then(|p| p.items.get(idx)))
+              .cloned()
+            {
+              let artist = alb
+                .artists
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+              spawn_archive_album_by_query(app, alb.name, artist, alb.id);
+              return;
+            }
+          }
+          crate::core::app::SearchResultBlock::SongSearch => {
+            if let Some(t) = app
+              .view
+              .search_selected_tracks_index
+              .and_then(|idx| app.search_results().tracks.as_ref().and_then(|p| p.items.get(idx)))
+              .cloned()
+            {
+              let artist = t.artists.first().cloned().unwrap_or_default();
+              spawn_archive_album_by_query(app, t.album, artist, t.album_id);
+              return;
+            }
+          }
+          _ => {}
+        }
+        app.set_status_message("Highlight an album or track with album metadata to save".to_string(), 3);
+        return;
+      }
     }
   }
 
@@ -1354,6 +1720,29 @@ pub fn handle_save_album_or_playlist(app: &mut App) {
           })
           .collect();
       }
+    } else if active == ActiveBlock::TrackTable {
+      if let Some(t) = app.track_table.tracks.get(app.view.track_table_index).cloned() {
+        let artist = t.artists.first().cloned().unwrap_or_default();
+        spawn_archive_album_by_query(app, t.album, artist, t.album_id);
+        return;
+      }
+      album_name = app
+        .track_table
+        .context
+        .as_ref()
+        .map(|_| "Current Tracklist".to_string())
+        .unwrap_or_else(|| "EchoVena Album".to_string());
+      album_tracks_to_archive = app
+        .track_table
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(pos, t)| {
+          crate::sources::lossless_relay::archiver::track_info_to_playlist_track(
+            t, pos, &album_name,
+          )
+        })
+        .collect();
     } else {
       album_name = app
         .track_table
@@ -1643,6 +2032,9 @@ fn handle_block_events(key: Key, app: &mut App) {
     }
     ActiveBlock::LocalBrowser => {
       local_browser::handler(key, app);
+    }
+    ActiveBlock::ActivityLog => {
+      activity_log::handler(key, app);
     }
     ActiveBlock::Discover => {
       discover::handler(key, app);
@@ -2331,7 +2723,7 @@ mod tests {
 
     assert_eq!(
       app.status_message(),
-      Some("Like isn't available for Local Files")
+      Some("No track to favorite")
     );
   }
 

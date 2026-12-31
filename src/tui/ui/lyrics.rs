@@ -27,15 +27,38 @@ pub fn draw_lyrics(f: &mut Frame<'_>, app: &App, area: Rect) {
   let theme = &app.user_config.theme;
   let offset_ms = app.view.lyrics_view.timing_offset_ms;
 
-  let provider_str = crate::core::app::LYRIC_PROVIDERS[app.view.karaoke_provider_index.min(crate::core::app::LYRIC_PROVIDERS.len() - 1)];
   let mode_str = app.view.karaoke_display_mode.label();
-  let align_str = app.view.karaoke_alignment.label();
-  let offset_str = format!("{:+.1}s", offset_ms as f64 / 1000.0);
-
-  let title = format!(
-    " Lyrics │ {} │ Mode: {} │ Align: {} │ Offset: {} ",
-    provider_str, mode_str, align_str, offset_str
-  );
+  let title = if let Some(tl) = &app.view.active_karaoke_timeline {
+    let prov = match tl.provider.as_str() {
+      "lastwave" => "Lastwave",
+      "amll_ttml" => "AMLL",
+      "spicy_lyrics" => "Spicy",
+      "paxsenix_ttml" | "paxsenix_richsync" => "Paxsenix",
+      "lrclib_static" | "lrclib" => "LRCLIB",
+      "mornye_flac" => "Embedded",
+      other => other,
+    };
+    let tier = tl.sync_type.tier_label();
+    if offset_ms != 0 {
+      format!(
+        " Lyrics · {prov} · {tier} · {mode_str} · {:+.1}s ",
+        offset_ms as f64 / 1000.0
+      )
+    } else {
+      format!(" Lyrics · {prov} · {tier} · {mode_str} ")
+    }
+  } else {
+    let provider_str = crate::core::app::LYRIC_PROVIDERS
+      [app.view.karaoke_provider_index.min(crate::core::app::LYRIC_PROVIDERS.len() - 1)];
+    if offset_ms != 0 {
+      format!(
+        " Lyrics · {provider_str} · {mode_str} · {:+.1}s ",
+        offset_ms as f64 / 1000.0
+      )
+    } else {
+      format!(" Lyrics · {provider_str} · {mode_str} ")
+    }
+  };
 
   let block = Block::default()
     .borders(Borders::ALL)
@@ -99,7 +122,7 @@ fn draw_rich_karaoke_stage(
 
   // Instrumental Break Countdown Bar
   if let Some((remaining_sec, progress)) = break_info {
-    let label = format!("♪ ♫ [Instrumental Break — {:04.1}s] ♫ ♪", remaining_sec);
+    let label = format!("Instrumental · {:04.1}s", remaining_sec);
     let gauge = Gauge::default()
       .block(Block::default().borders(Borders::NONE))
       .gauge_style(
@@ -160,7 +183,7 @@ fn draw_rich_karaoke_stage(
               } else if current_time_ms >= word.start_time_ms {
                 spans.push(Span::styled(
                   &word.text,
-                  role_style.add_modifier(Modifier::BOLD).add_modifier(Modifier::UNDERLINED).fg(theme.highlighted_lyrics.into()),
+                  role_style.add_modifier(Modifier::BOLD).fg(theme.highlighted_lyrics.into()),
                 ));
               } else {
                 spans.push(Span::styled(&word.text, Style::default().fg(theme.inactive.into())));
@@ -182,7 +205,7 @@ fn draw_rich_karaoke_stage(
               } else if current_time_ms >= word.start_time_ms {
                 spans.push(Span::styled(
                   text,
-                  role_style.add_modifier(Modifier::BOLD).add_modifier(Modifier::UNDERLINED).fg(theme.highlighted_lyrics.into()),
+                  role_style.add_modifier(Modifier::BOLD).fg(theme.highlighted_lyrics.into()),
                 ));
               } else {
                 spans.push(Span::styled(text, Style::default().fg(theme.inactive.into())));
@@ -203,7 +226,7 @@ fn draw_rich_karaoke_stage(
               } else if current_time_ms >= word.start_time_ms {
                 orig_spans.push(Span::styled(
                   &word.text,
-                  role_style.add_modifier(Modifier::BOLD).add_modifier(Modifier::UNDERLINED).fg(theme.highlighted_lyrics.into()),
+                  role_style.add_modifier(Modifier::BOLD).fg(theme.highlighted_lyrics.into()),
                 ));
               } else {
                 spans_push(&mut orig_spans, &word.text, Style::default().fg(theme.inactive.into()));
@@ -281,14 +304,15 @@ fn draw_rich_karaoke_stage(
 
   f.render_widget(Paragraph::new(visible_lines), chunks[1]);
 
-  // Bottom control hints
-  let hint_text = if manual {
-    "[j/k: Browse │ Enter: Seek to line │ f/Esc: Auto-Follow │ b: Align │ t: Mode │ p: Spacing │ [/]: Offset]"
-  } else {
-    "[j/k: Browse lines │ b: Align │ t: Mode │ p: Spacing │ [/]: Offset]"
-  };
-  let hint_widget = Paragraph::new(Line::from(Span::styled(hint_text, Style::default().fg(theme.inactive.into())))).alignment(Alignment::Center);
-  f.render_widget(hint_widget, chunks[2]);
+  // Show minimal hint only when actively browsing manually (keep row slot reserved for stable centering)
+  if manual {
+    let hint_widget = Paragraph::new(Line::from(Span::styled(
+      "Enter: Seek · Esc: Follow",
+      Style::default().fg(theme.inactive.into()),
+    )))
+    .alignment(Alignment::Center);
+    f.render_widget(hint_widget, chunks[2]);
+  }
 }
 
 fn spans_push(spans: &mut Vec<Span>, text: &str, style: Style) {
@@ -347,42 +371,27 @@ pub(crate) fn draw_legacy_lyrics(f: &mut Frame<'_>, app: &App, lyrics: &[(u128, 
     );
   }
 
-  let hint_text = if manual {
-    "[j/k: Browse │ Enter: Seek to line │ f/Esc: Auto-Follow │ b: Align │ p: Spacing]"
-  } else {
-    "[j/k: Browse │ b: Align │ p: Spacing]"
-  };
-  f.render_widget(
-    Paragraph::new(hint_text)
-      .style(Style::default().fg(theme.hint.into()))
-      .alignment(Alignment::Center),
-    Rect {
-      y: inner_area.y + inner_area.height - 1,
-      height: 1,
-      ..inner_area
-    },
-  );
+  if manual {
+    f.render_widget(
+      Paragraph::new("Enter: Seek · Esc: Follow")
+        .style(Style::default().fg(theme.inactive.into()))
+        .alignment(Alignment::Center),
+      Rect {
+        y: inner_area.y + inner_area.height - 1,
+        height: 1,
+        ..inner_area
+      },
+    );
+  }
 }
 
 /// Centered message when lyrics are loading, missing, or nothing is playing.
 fn draw_state_message(f: &mut Frame<'_>, app: &App, inner_area: Rect) {
   let (primary, secondary) = match app.lyrics_status() {
-    LyricsStatus::Loading => (
-      app.strings().screens.lyrics_loading,
-      app.strings().screens.lyrics_from,
-    ),
-    LyricsStatus::NotFound => (
-      app.strings().screens.lyrics_missing,
-      app.strings().screens.lyrics_credit,
-    ),
-    LyricsStatus::NotStarted => (
-      app.strings().screens.nothing_playing,
-      app.strings().screens.lyrics_start_track,
-    ),
-    LyricsStatus::Found => (
-      "No lyrics available for this track",
-      "Press 'Ctrl+r' to retry fetching lyrics via relay waterfall",
-    ),
+    LyricsStatus::Loading => ("Loading lyrics...", ""),
+    LyricsStatus::NotFound => ("No lyrics", "Ctrl+r to retry"),
+    LyricsStatus::NotStarted => ("Nothing playing", ""),
+    LyricsStatus::Found => ("No lyrics", "Ctrl+r to retry"),
   };
 
   let theme = &app.user_config.theme;

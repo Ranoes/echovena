@@ -2250,6 +2250,7 @@ fn every_library_target_has_one_sidebar_row_with_a_distinct_label() {
       LibraryTarget::Discover
       | LibraryTarget::RecentlyPlayed
       | LibraryTarget::Stats
+      | LibraryTarget::ActivityLog
       | LibraryTarget::LikedSongs
       | LibraryTarget::SearchResults
       | LibraryTarget::Playlists

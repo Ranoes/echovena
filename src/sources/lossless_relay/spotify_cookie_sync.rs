@@ -368,7 +368,7 @@ async fn get_with_retry_after(
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .unwrap_or(5);
-            if attempt < 2 && retry_secs <= 5 {
+            if attempt < 2 && retry_secs <= 15 {
                 tokio::time::sleep(std::time::Duration::from_secs(retry_secs.max(1))).await;
                 continue;
             }
@@ -391,6 +391,9 @@ async fn fetch_liked_songs_with_token(
     let limit = 50;
 
     let total = loop {
+        if offset > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
         let url = format!("{}/me/tracks?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
         let resp = get_with_retry_after(client, &url, access_token, "/me/tracks").await?;
 
@@ -458,6 +461,9 @@ async fn fetch_user_playlists_with_token(
     let limit = 50;
 
     loop {
+        if offset > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
         let url = format!("{}/me/playlists?limit={}&offset={}", SPOTIFY_API_BASE, limit, offset);
         let resp = get_with_retry_after(client, &url, access_token, "/me/playlists").await?;
 
@@ -511,6 +517,9 @@ async fn fetch_playlist_tracks_with_token(
     let limit = 100;
 
     loop {
+        if offset > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
         let url = format!(
             "{}/playlists/{}/tracks?limit={}&offset={}",
             SPOTIFY_API_BASE, clean_id, limit, offset

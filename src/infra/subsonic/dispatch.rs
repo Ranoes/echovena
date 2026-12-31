@@ -112,7 +112,9 @@ pub async fn route_subsonic_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> boo
     },
     IoEvent::Seek(position_ms) => match player(app).await {
       Some(p) => {
-        let _ = p.seek(Duration::from_millis(*position_ms as u64));
+        if p.seek(Duration::from_millis(*position_ms as u64)).is_err() && *position_ms == 0 {
+          return replay_current(app).await;
+        }
         true
       }
       None => false,
@@ -340,7 +342,9 @@ fn spawn_subsonic_lyrics_fetch(
   track_id: String,
 ) {
   tokio::spawn(async move {
+    let mut got_syllable = false;
     if let Ok(Some(tl)) = source.get_structured_lyrics(&track_id).await {
+      got_syllable = tl.sync_type == crate::lyrics::SyncType::Syllable;
       let (uri, title, artist, isrc) = {
         let mut guard = app.lock().await;
         let still_current = guard
@@ -356,15 +360,16 @@ fn spawn_subsonic_lyrics_fetch(
           let t = s.current()?;
           Some((t.uri.clone(), t.name.clone(), t.artists.join(", "), s.isrc.clone()))
         });
-        guard.set_karaoke_timeline(Some(tl.clone()));
+        guard.upgrade_karaoke_timeline(tl.clone());
         info.unwrap_or((None, String::new(), String::new(), None))
       };
       if !title.is_empty() {
         cache_embedded_lyrics(uri.as_deref(), &title, &artist, isrc.as_deref(), &tl);
       }
-      return;
     }
-    crate::infra::youtube::dispatch::refetch_active_karaoke_lyrics(app, false).await;
+    if !got_syllable {
+      crate::infra::youtube::dispatch::refetch_active_karaoke_lyrics(app, false).await;
+    }
   });
 }
 
@@ -888,12 +893,14 @@ async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx:
       }
       spawn_resolve(app, &state);
       guard.subsonic_playback = Some(state);
-      let has_embedded_lyrics = embedded_tl.is_some();
+      let needs_ttml_upgrade = embedded_tl
+        .as_ref()
+        .is_none_or(|t| t.sync_type != crate::lyrics::SyncType::Syllable);
       guard.set_karaoke_timeline(embedded_tl);
       guard.set_status_message(format!("\u{266a} {display}"), 4);
       drop(guard);
 
-      if !has_embedded_lyrics {
+      if needs_ttml_upgrade {
         spawn_subsonic_lyrics_fetch(Arc::clone(app), source, track_id);
       }
     }
@@ -941,6 +948,9 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
   match target {
     Some(idx) => play_index(app, idx).await,
     None => {
+      if matches!(direction, Direction::Prev) {
+        return replay_current(app).await;
+      }
       // Queue boundary: clear the optimistic guard so it doesn't wedge
       // auto-advance off for the rest of the track.
       if let Some(s) = app.lock().await.subsonic_playback.as_mut() {
@@ -1136,7 +1146,9 @@ async fn commit_index(
     .lyrics_text
     .as_deref()
     .and_then(|raw| crate::infra::subsonic::parse_embedded_lyrics(raw, "mornye_flac"));
-  let has_embedded_lyrics = embedded_tl.is_some();
+  let needs_ttml_upgrade = embedded_tl
+    .as_ref()
+    .is_none_or(|t| t.sync_type != crate::lyrics::SyncType::Syllable);
 
   let mut guard = app.lock().await;
   let info = if let Some(s) = guard.subsonic_playback.as_mut() {
@@ -1164,7 +1176,7 @@ async fn commit_index(
   }
   drop(guard);
 
-  if !has_embedded_lyrics {
+  if needs_ttml_upgrade {
     spawn_subsonic_lyrics_fetch(Arc::clone(app), source, track_id);
   }
 }

@@ -124,9 +124,58 @@ fn drop_refused_login(
   result
 }
 
+fn sync_slot() -> &'static Mutex<Option<Arc<SpotifySession>>> {
+  static SYNC_SLOT: OnceLock<Mutex<Option<Arc<SpotifySession>>>> = OnceLock::new();
+  SYNC_SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Connects a `librespot` `spclient` session for library/playlist sync on both
+/// Free and Premium accounts, reusing the live Premium session when present.
+pub async fn connect_for_sync(access_token: &str) -> Result<Arc<SpotifySession>> {
+  if !allowed() {
+    return Err(anyhow!("Spotify sync session disabled in unit tests"));
+  }
+  if let Ok(session) = current().await {
+    return Ok(session);
+  }
+  let mut slot = sync_slot().lock().await;
+  if let Some(session) = slot.as_ref() {
+    if !session.session.is_invalid() {
+      return Ok(session.clone());
+    }
+    info!("Spotify sync session ended; reconnecting");
+    *slot = None;
+  }
+  let config = SessionConfig {
+    proxy: streaming_proxy_from_env(),
+    ..Default::default()
+  };
+  let session = Session::new(config, None);
+  tokio::time::timeout(
+    CONNECT_TIMEOUT,
+    session.connect(Credentials::with_access_token(access_token.to_string()), false),
+  )
+  .await
+  .map_err(|_| anyhow!("timed out after {}s", CONNECT_TIMEOUT.as_secs()))??;
+  let account_type = session
+    .get_user_attribute("type")
+    .unwrap_or_else(|| "unknown".to_string());
+  info!(
+    "Spotify sync session connected (account={account_type}, country={})",
+    session.country()
+  );
+  let wrapped = Arc::new(SpotifySession {
+    session,
+    observer: tokio::sync::OnceCell::new(),
+  });
+  *slot = Some(wrapped.clone());
+  Ok(wrapped)
+}
+
 /// Logs out: drops the session and the cached login.
 pub async fn forget() {
   *slot().lock().await = Slot::default();
+  *sync_slot().lock().await = None;
   clear_cached_streaming_credentials(&get_default_cache_path());
 }
 

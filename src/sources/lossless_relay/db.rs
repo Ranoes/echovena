@@ -227,6 +227,12 @@ impl Database {
             [],
         );
 
+        // Purge legacy unverified ISRC lookups that cached unrelated YouTube videos
+        let _ = conn.execute(
+            "DELETE FROM resolution_cache WHERE resolution_method = 'innertube_isrc';",
+            [],
+        );
+
         Ok(())
     }
 
@@ -525,6 +531,41 @@ impl Database {
             })
         })?;
 
+        if let Some(row) = rows.next() {
+            Ok(Some(row?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn get_resolution_by_isrc(&self, isrc: &str) -> Result<Option<ResolutionEntry>> {
+        let trimmed = isrc.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT source_track_id, isrc, qobuz_id, tidal_id, resolution_method, match_confidence, local_archive_path, resolved_at
+            FROM resolution_cache
+            WHERE UPPER(isrc) = UPPER(?1)
+              AND local_archive_path IS NOT NULL
+            ORDER BY resolved_at DESC
+            LIMIT 1;
+            "#,
+        )?;
+        let mut rows = stmt.query_map(params![trimmed], |row| {
+            Ok(ResolutionEntry {
+                source_track_id: row.get(0)?,
+                isrc: row.get(1)?,
+                qobuz_id: row.get(2)?,
+                tidal_id: row.get(3)?,
+                resolution_method: row.get(4)?,
+                match_confidence: row.get(5)?,
+                local_archive_path: row.get(6)?,
+                resolved_at: row.get(7)?,
+            })
+        })?;
         if let Some(row) = rows.next() {
             Ok(Some(row?))
         } else {
@@ -845,6 +886,76 @@ impl Database {
         Ok(None)
     }
 
+    /// Rename an imported/local playlist in SQLite.
+    pub fn rename_imported_playlist(&self, id: &str, new_title: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE imported_playlists SET title = ?1 WHERE id = ?2;",
+            params![new_title.trim(), id],
+        )
+        .context("failed to rename playlist")?;
+        Ok(())
+    }
+
+    /// Remove all tracks from a playlist while keeping the playlist itself (e.g. Favorites).
+    pub fn clear_playlist_tracks(&self, playlist_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1;",
+            params![playlist_id],
+        )
+        .context("failed to clear playlist tracks")?;
+        let _ = conn.execute(
+            "UPDATE imported_playlists SET track_count = 0 WHERE id = ?1;",
+            params![playlist_id],
+        );
+        Ok(())
+    }
+
+    /// Update title, artist, and album metadata on a downloaded track row.
+    pub fn update_downloaded_track_meta(
+        &self,
+        source_track_id: &str,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE downloaded_tracks SET title = ?1, artist = ?2, album = ?3 WHERE source_track_id = ?4;",
+            params![title.trim(), artist.trim(), album.map(str::trim), source_track_id],
+        )
+        .context("failed to update downloaded track metadata")?;
+        Ok(())
+    }
+
+    /// Rename an album across all matching downloaded tracks ("Singles" matches NULL/empty).
+    pub fn rename_downloaded_album(&self, old_album: &str, new_album: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let count = if old_album.eq_ignore_ascii_case("Singles") {
+            conn.execute(
+                "UPDATE downloaded_tracks SET album = ?1 WHERE album IS NULL OR TRIM(album) = '' OR album = ?2;",
+                params![new_album.trim(), old_album],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE downloaded_tracks SET album = ?1 WHERE album = ?2;",
+                params![new_album.trim(), old_album],
+            )?
+        };
+        Ok(count)
+    }
+
+    /// Rename an artist across all matching downloaded tracks.
+    pub fn rename_downloaded_artist(&self, old_artist: &str, new_artist: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let count = conn.execute(
+            "UPDATE downloaded_tracks SET artist = ?1 WHERE artist = ?2;",
+            params![new_artist.trim(), old_artist],
+        )?;
+        Ok(count)
+    }
+
     /// Clears all cached lyrics and word-synced .elrc timelines from the database.
     pub fn clear_lyrics_cache(&self) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
@@ -985,5 +1096,62 @@ mod tests {
         db.update_lyric_offset("spotify:track:lyrics1", 200).unwrap();
         let updated = db.get_lyrics("spotify:track:lyrics1").unwrap().unwrap();
         assert_eq!(updated.user_offset_ms, 200);
+    }
+
+    #[test]
+    fn test_library_crud_helpers() {
+        let db = Database::open_in_memory().unwrap();
+        let pl = ImportedPlaylist {
+            id: "local:playlist:test".to_string(),
+            platform: "local".to_string(),
+            title: "Old Name".to_string(),
+            author: Some("local".to_string()),
+            source_url: "local:playlist:test".to_string(),
+            cover_art_url: None,
+            snapshot_id: None,
+            track_count: 1,
+            last_synced_at: 1000,
+        };
+        db.upsert_imported_playlist(&pl).unwrap();
+        db.rename_imported_playlist("local:playlist:test", "New Name").unwrap();
+        assert_eq!(
+            db.get_imported_playlist("local:playlist:test").unwrap().unwrap().title,
+            "New Name"
+        );
+        db.add_playlist_track(&PlaylistTrack {
+            playlist_id: "local:playlist:test".to_string(),
+            position: 0,
+            source_track_id: "yt:video:1".to_string(),
+            raw_title: "Song".to_string(),
+            clean_title: "Song".to_string(),
+            artist: "Art".to_string(),
+            album: None,
+            duration_ms: 1000,
+            isrc: None,
+            cover_art_url: None,
+        })
+        .unwrap();
+        db.clear_playlist_tracks("local:playlist:test").unwrap();
+        assert!(db.get_playlist_tracks("local:playlist:test").unwrap().is_empty());
+
+        db.add_downloaded_track(&DownloadedTrack {
+            source_track_id: "yt:video:abc".to_string(),
+            title: "Old Song".to_string(),
+            artist: "Old Artist".to_string(),
+            album: Some("Old Album".to_string()),
+            duration_ms: 2000,
+            file_path: "/tmp/old.opus".to_string(),
+            cover_art_url: None,
+            downloaded_at: 1,
+        })
+        .unwrap();
+        db.update_downloaded_track_meta("yt:video:abc", "New Song", "Old Artist", Some("Old Album"))
+            .unwrap();
+        assert_eq!(db.rename_downloaded_album("Old Album", "New Album").unwrap(), 1);
+        assert_eq!(db.rename_downloaded_artist("Old Artist", "New Artist").unwrap(), 1);
+        let dls = db.list_downloaded_tracks().unwrap();
+        assert_eq!(dls[0].title, "New Song");
+        assert_eq!(dls[0].album.as_deref(), Some("New Album"));
+        assert_eq!(dls[0].artist, "New Artist");
     }
 }

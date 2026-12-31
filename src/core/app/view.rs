@@ -56,6 +56,94 @@ pub enum LibraryViewMode {
   MornyeOnly,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LibraryFilterMode {
+  #[default]
+  All,
+  Tracks,
+  Albums,
+  Artists,
+  Playlists,
+}
+
+impl LibraryFilterMode {
+  pub fn next(self) -> Self {
+    match self {
+      Self::All => Self::Tracks,
+      Self::Tracks => Self::Albums,
+      Self::Albums => Self::Artists,
+      Self::Artists => Self::Playlists,
+      Self::Playlists => Self::All,
+    }
+  }
+
+  pub fn prev(self) -> Self {
+    match self {
+      Self::All => Self::Playlists,
+      Self::Tracks => Self::All,
+      Self::Albums => Self::Tracks,
+      Self::Artists => Self::Albums,
+      Self::Playlists => Self::Artists,
+    }
+  }
+
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::All => "All",
+      Self::Tracks => "Tracks",
+      Self::Albums => "Albums",
+      Self::Artists => "Artists",
+      Self::Playlists => "Playlists",
+    }
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryCrudModal {
+  CreatePlaylist {
+    input: String,
+  },
+  Rename {
+    target_uri: String,
+    kind: &'static str,
+    old_name: String,
+    input: String,
+  },
+  EditTrack {
+    source_track_id: String,
+    file_path: String,
+    title: String,
+    artist: String,
+    album: String,
+    field: usize,
+  },
+  ConfirmDelete {
+    target_uri: String,
+    label: String,
+    detail: String,
+  },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ActivityLogFilter {
+  #[default]
+  All,
+  Downloads,
+  Playback,
+  Errors,
+}
+
+impl ActivityLogFilter {
+  pub fn next(self) -> Self {
+    match self {
+      Self::All => Self::Downloads,
+      Self::Downloads => Self::Playback,
+      Self::Playback => Self::Errors,
+      Self::Errors => Self::All,
+    }
+  }
+}
+
 #[derive(Default)]
 pub struct ViewState {
   /// Terminal geometry as of the last frame. The small/large search limits
@@ -92,6 +180,19 @@ pub struct ViewState {
   pub local_playlists_index: usize,
   /// Active tab inside the unified Library view (Combined / Local Albums / Mornye Only).
   pub library_view_mode: LibraryViewMode,
+  /// Active content filter inside Library (All / Tracks / Albums / Artists / Playlists).
+  pub library_filter_mode: LibraryFilterMode,
+  /// Active CRUD modal inside Library (`a`, `r`, `x`/`d`).
+  pub library_crud_modal: Option<LibraryCrudModal>,
+  /// Inline text filter inside Library (`/`).
+  pub library_filter_query: String,
+  pub library_filter_editing: bool,
+  /// Save-to-Library pop-out menu (`s`) visibility and selection cursor.
+  pub save_menu_visible: bool,
+  pub save_menu_index: usize,
+  /// Activity Log screen filter and scroll offset.
+  pub activity_log_filter: ActivityLogFilter,
+  pub activity_log_scroll: usize,
   /// Last background playlist sync summary shown in Playlist Sync.
   pub last_playlist_sync_summary: Option<String>,
   /// Hold the last sidebar block the user was on.
@@ -322,6 +423,20 @@ pub struct ViewState {
   pub song_list_delete_confirm: Option<PendingSongListGroupDelete>,
   /// Yes/no cursor of the Song List group delete confirmation popup.
   pub song_list_delete_confirm_yes_selected: bool,
+  /// Pop-out update reminder shown when a newer release is available on startup.
+  pub update_prompt: Option<UpdatePromptState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePromptState {
+  pub current_version: String,
+  pub latest_version: String,
+  pub release_notes: Vec<String>,
+  pub upgrade_command: String,
+  pub install_source: String,
+  pub release_url: String,
+  pub scroll: u16,
+  pub copied: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,11 +520,13 @@ pub fn song_list_rows(
   rows
 }
 
-pub const LYRIC_PROVIDERS: [&str; 4] = [
-  "LRCLIB (.elrc)",
-  "Paxsenix (Apple Music/Musixmatch)",
-  "Spotify (Color Lyrics)",
-  "NetEase (.yrc)",
+pub const LYRIC_PROVIDERS: [&str; 6] = [
+  "Auto",
+  "Embedded TTML",
+  "Lastwave TTML",
+  "AMLL TTML",
+  "Synced",
+  "Static",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

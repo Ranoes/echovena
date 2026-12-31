@@ -13,10 +13,11 @@ mod live_tests;
 pub mod lyrics;
 mod metadata;
 mod player;
-mod playlists;
-mod router;
-mod search;
+pub(crate) mod playlists;
+pub(crate) mod router;
+pub(crate) mod search;
 pub mod session;
+pub mod sync_export;
 mod zeroconf;
 
 pub use router::route;

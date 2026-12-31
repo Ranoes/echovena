@@ -224,7 +224,10 @@ impl App {
         }
       }
     }
-    self.status_message = Some(message.into());
+    let msg = message.into();
+    let (cat, st) = crate::core::app::classify_activity_message(&msg, false);
+    self.push_activity(cat, st, &msg);
+    self.status_message = Some(msg);
     let ttl = self.scaled_status_ttl(ttl_secs);
     self.status_message_expires_at = Some(Instant::now() + Duration::from_secs(ttl));
     self.status_message_is_error = false;
@@ -235,7 +238,9 @@ impl App {
   /// (including a previous error) and are styled distinctly in the UI.
   #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
   pub fn set_error_status_message(&mut self, message: impl Into<String>, ttl_secs: u64) {
-    self.status_message = Some(message.into());
+    let msg = message.into();
+    self.push_activity(crate::core::app::ActivityCategory::Error, crate::core::app::ActivityStatus::Failed, &msg);
+    self.status_message = Some(msg);
     let ttl = self.scaled_status_ttl(ttl_secs);
     self.status_message_expires_at = Some(Instant::now() + Duration::from_secs(ttl));
     self.status_message_is_error = true;

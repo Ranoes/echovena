@@ -10,6 +10,7 @@
     ECHOVENA_NO_MODIFY_PATH     set to 1 to skip updating your user PATH
     ECHOVENA_BUILD_FROM_SOURCE  set to 1 to compile via cargo instead of downloading a prebuilt release
     ECHOVENA_INSTALL_YTDLP      set to 1 to auto-install yt-dlp via winget if missing
+    ECHOVENA_INSTALL_DEPS       set to 1 to auto-install missing yt-dlp and ffmpeg via winget
 #>
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -151,19 +152,34 @@ if ($env:ECHOVENA_BUILD_FROM_SOURCE -eq '1') {
   }
 }
 
-# --- check optional yt-dlp helper --------------------------------------------
-if (Get-Command yt-dlp -ErrorAction SilentlyContinue) {
-  Ok "yt-dlp detected in PATH."
-} elseif ($env:ECHOVENA_INSTALL_YTDLP -eq '1' -and (Get-Command winget -ErrorAction SilentlyContinue)) {
-  Info "Installing optional yt-dlp helper via winget..."
-  winget install --id=yt-dlp.yt-dlp -e --silent --accept-source-agreements --accept-package-agreements
-  if ($LASTEXITCODE -eq 0) {
-    Ok "yt-dlp installed via winget."
+# --- check optional yt-dlp and ffmpeg helpers --------------------------------
+$hasYtdlp  = [bool](Get-Command yt-dlp -ErrorAction SilentlyContinue)
+$hasFfmpeg = [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue)
+
+if ($hasYtdlp) { Ok "yt-dlp detected in PATH." }
+if ($hasFfmpeg) { Ok "ffmpeg detected in PATH." }
+
+$missingDeps = @()
+if (-not $hasYtdlp)  { $missingDeps += 'yt-dlp.yt-dlp' }
+if (-not $hasFfmpeg) { $missingDeps += 'Gyan.FFmpeg' }
+
+if ($missingDeps.Count -gt 0) {
+  $autoInstall = ($env:ECHOVENA_INSTALL_DEPS -eq '1') -or ($env:ECHOVENA_INSTALL_YTDLP -eq '1')
+  if ($autoInstall -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    $toInstall = if ($env:ECHOVENA_INSTALL_DEPS -eq '1') { $missingDeps } else { $missingDeps | Where-Object { $_ -eq 'yt-dlp.yt-dlp' } }
+    foreach ($pkg in $toInstall) {
+      Info "Installing $pkg via winget..."
+      winget install --id=$pkg -e --silent --accept-source-agreements --accept-package-agreements
+      if ($LASTEXITCODE -eq 0) {
+        Ok "$pkg installed via winget."
+      } else {
+        Warn "Optional $pkg install exited $LASTEXITCODE. Install anytime with: winget install $pkg"
+      }
+    }
   } else {
-    Warn "Optional yt-dlp install exited $LASTEXITCODE. Install anytime with: winget install yt-dlp.yt-dlp"
+    Info "Tip: for YouTube streaming and audio decode fallback, install missing helpers:"
+    Write-Host "    winget install $($missingDeps -join ' ')" -ForegroundColor DarkGray
   }
-} else {
-  Info "Tip: for YouTube fallback stream extraction, install yt-dlp: winget install yt-dlp.yt-dlp"
 }
 
 Write-Host ""

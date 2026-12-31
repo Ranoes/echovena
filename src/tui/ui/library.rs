@@ -352,8 +352,8 @@ mod tests {
     let app = App::default_connected();
     let content = rendered(&app, Rect::new(0, 0, 32, 40));
     assert!(
-      content.contains("Song List"),
-      "Quick Menu Song List entry should render: {content}"
+      content.contains("Favorites"),
+      "Quick Menu Favorites entry should render: {content}"
     );
   }
 

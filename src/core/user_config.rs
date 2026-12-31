@@ -168,6 +168,7 @@ pub fn parse_update_delay_secs(value: &str) -> Result<u64, String> {
 }
 
 #[cfg(feature = "self-update")]
+#[allow(dead_code)]
 pub fn format_update_delay_secs(secs: u64) -> String {
   if secs >= 86400 {
     format!("{}d", secs / 86400)

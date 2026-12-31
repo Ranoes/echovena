@@ -2604,17 +2604,17 @@ mod tests {
       height: 50,
     };
     app.push_navigation_stack(RouteId::Home, ActiveBlock::Home);
-    assert_eq!(app.library_cursor(), 1);
+    assert_eq!(app.library_cursor(), 0);
 
     let areas = main_layout_areas(&app).expect("layout areas");
     let x = areas.library.x + 1;
     let y = areas.library.y + 1;
 
     handler(mouse_event(MouseEventKind::ScrollDown, x, y), &mut app);
-    assert_eq!(app.library_cursor(), 2);
+    assert_eq!(app.library_cursor(), 1);
 
     handler(mouse_event(MouseEventKind::ScrollUp, x, y), &mut app);
-    assert_eq!(app.library_cursor(), 1);
+    assert_eq!(app.library_cursor(), 0);
 
     let current_route = app.get_current_route();
     assert_eq!(current_route.active_block, ActiveBlock::Library);

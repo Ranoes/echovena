@@ -104,7 +104,9 @@ pub async fn route_local_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       Some(player) => {
         // The playbar reads position live from the player, so the seek shows up
         // on the next render with nothing else to update.
-        let _ = player.seek(Duration::from_millis(*position_ms as u64));
+        if player.seek(Duration::from_millis(*position_ms as u64)).is_err() && *position_ms == 0 {
+          return replay_current(app).await;
+        }
         true
       }
       None => false,
@@ -190,6 +192,9 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
   match target {
     Some(idx) => play_index(app, idx).await,
     None => {
+      if matches!(direction, Direction::Prev) {
+        return replay_current(app).await;
+      }
       // Boundary hit: the skip clamps to a no-op. Clear the guard we optimistically
       // set so it does not wedge auto-advance off for the rest of the track.
       if let Some(local) = app.lock().await.local_playback.as_mut() {
@@ -338,7 +343,6 @@ async fn start_local_queue(app: &Arc<Mutex<App>>, queue: Vec<String>, start_idx:
       let volume = app.lock().await.runtime_state.volume_percent;
       player.set_volume(volume);
 
-      let has_local_lyrics = local_tl.is_some();
       // Publish the session exactly once, now that the source is decoding.
       // Publish-once covers the empty-sink race here: `local_playback` is `None`
       // throughout the decode above, so `advancing` starts `false`.
@@ -367,11 +371,14 @@ async fn start_local_queue(app: &Arc<Mutex<App>>, queue: Vec<String>, start_idx:
         state.set_shuffle(true);
       }
       guard.local_playback = Some(state);
+      let needs_ttml_upgrade = local_tl
+        .as_ref()
+        .is_none_or(|t| t.sync_type != crate::lyrics::SyncType::Syllable);
       guard.set_karaoke_timeline(local_tl);
       guard.set_status_message(format!("\u{266a} {display_name}"), 4);
       drop(guard);
 
-      if !has_local_lyrics {
+      if needs_ttml_upgrade {
         #[cfg(feature = "youtube")]
         {
           let app_clone = Arc::clone(app);
@@ -487,7 +494,9 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
 
   match result {
     Ok(Ok((info, (quality, isrc, local_tl)))) => {
-      let has_local_lyrics = local_tl.is_some();
+      let needs_ttml_upgrade = local_tl
+        .as_ref()
+        .is_none_or(|t| t.sync_type != crate::lyrics::SyncType::Syllable);
       let mut guard = app.lock().await;
       let display_name = info.display_name(guard.strings()).to_owned();
       commit_index(&mut guard, target, info, quality, isrc);
@@ -495,7 +504,7 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
       guard.set_status_message(format!("\u{266a} {display_name}"), 4);
       drop(guard);
 
-      if !has_local_lyrics {
+      if needs_ttml_upgrade {
         #[cfg(feature = "youtube")]
         {
           let app_clone = Arc::clone(app);
