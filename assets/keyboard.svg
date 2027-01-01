@@ -1,0 +1,385 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-label="EchoVena QWERTY Keyboard Layout &amp; Shortcut Map">
+  <defs>
+    <linearGradient id="kbBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#111822"/>
+    </linearGradient>
+    <style>
+      .key-cap   { fill: #161B22; stroke: #30363D; stroke-width: 1; }
+      .key-dim   { fill: #12161C; stroke: #21262D; stroke-width: 1; }
+      .key-lip   { fill: #090D12; }
+      .lbl-main  { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 16px; font-weight: 700; fill: #F0F6FC; }
+      .lbl-dim   { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 16px; font-weight: 600; fill: #484F58; }
+      .lbl-sub   { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10px; fill: #C9D1D9; }
+      .lbl-shft  { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 9.5px; fill: #8B949E; }
+      .hdr-txt   { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; letter-spacing: 1.4px; fill: #7D8590; }
+      .leg-txt   { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; fill: #8B949E; }
+      .ftr-txt   { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; fill: #6E7681; }
+      .mod-main  { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; font-weight: 700; fill: #F0F6FC; }
+      .mod-sub   { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10px; fill: #8B949E; }
+    </style>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="0.5" y="0.5" width="1199" height="429" rx="14" fill="url(#kbBg)" stroke="#21262D" stroke-width="1"/>
+  <line x1="0" y1="42" x2="1200" y2="42" stroke="#21262D" stroke-width="1"/>
+
+  <!-- Header -->
+  <circle cx="28" cy="21" r="4.5" fill="#30363D"/>
+  <circle cx="44" cy="21" r="4.5" fill="#30363D"/>
+  <circle cx="60" cy="21" r="4.5" fill="#30363D"/>
+  <text x="80" y="25" class="hdr-txt">KEYBOARD LAYOUT  ·  VIM-NATIVE CONTROLS</text>
+  <text x="1172" y="25" text-anchor="end" class="hdr-txt">UPPERCASE = SHIFT</text>
+
+  <!-- Legend Strip -->
+  <g transform="translate(77, 62)">
+    <rect x="0" y="0" width="10" height="10" rx="2" fill="#F97316"/>
+    <text x="16" y="9" class="leg-txt">Sources / System</text>
+
+    <rect x="156" y="0" width="10" height="10" rx="2" fill="#22D3EE"/>
+    <text x="172" y="9" class="leg-txt">Views / Karaoke</text>
+
+    <rect x="304" y="0" width="10" height="10" rx="2" fill="#22C55E"/>
+    <text x="320" y="9" class="leg-txt">Playback / Queue</text>
+
+    <rect x="460" y="0" width="10" height="10" rx="2" fill="#F59E0B"/>
+    <text x="476" y="9" class="leg-txt">Nav / Library</text>
+  </g>
+
+  <!-- ROW 1: Q W E R T Y U I O P [ ] (x starts at 77, pitch 88, w 78, h 68) -->
+  <g transform="translate(77, 90)">
+    <!-- Q (System) -->
+    <g transform="translate(0, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F97316"/>
+      <text x="10" y="24" class="lbl-main">Q</text>
+      <text x="10" y="44" class="lbl-sub">back</text>
+      <text x="10" y="59" class="lbl-shft">Q:queue</text>
+    </g>
+    <!-- W (Library) -->
+    <g transform="translate(88, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">W</text>
+      <text x="10" y="44" class="lbl-sub">+plst</text>
+      <text x="10" y="59" class="lbl-shft">W:hlgt</text>
+    </g>
+    <!-- E (Playback/Queue) -->
+    <g transform="translate(176, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22C55E"/>
+      <text x="10" y="24" class="lbl-main">E</text>
+      <text x="10" y="44" class="lbl-sub">q:next</text>
+      <text x="10" y="59" class="lbl-shft">E:q:end</text>
+    </g>
+    <!-- R (Playback) -->
+    <g transform="translate(264, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22C55E"/>
+      <text x="10" y="24" class="lbl-main">R</text>
+      <text x="10" y="44" class="lbl-sub">repeat</text>
+      <text x="10" y="59" class="lbl-shft">R:shfl</text>
+    </g>
+    <!-- T (Views/Karaoke) -->
+    <g transform="translate(352, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22D3EE"/>
+      <text x="10" y="24" class="lbl-main">T</text>
+      <text x="10" y="44" class="lbl-sub">T:krk</text>
+      <text x="10" y="59" class="lbl-shft">t:mode*</text>
+    </g>
+    <!-- Y (Playback) -->
+    <g transform="translate(440, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22C55E"/>
+      <text x="10" y="24" class="lbl-main">Y</text>
+      <text x="10" y="44" class="lbl-sub">copy</text>
+      <text x="10" y="59" class="lbl-shft">Y:album</text>
+    </g>
+    <!-- U (unused) -->
+    <g transform="translate(528, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-dim" x="0" y="0" width="78" height="68" rx="7"/>
+      <text x="10" y="24" class="lbl-dim">U</text>
+    </g>
+    <!-- I (Sources/System) -->
+    <g transform="translate(616, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F97316"/>
+      <text x="10" y="24" class="lbl-main">I</text>
+      <text x="10" y="44" class="lbl-sub">sources</text>
+      <text x="10" y="59" class="lbl-shft">I:url</text>
+    </g>
+    <!-- O (Nav) -->
+    <g transform="translate(704, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">O</text>
+      <text x="10" y="44" class="lbl-sub">enter</text>
+      <text x="10" y="59" class="lbl-shft">open</text>
+    </g>
+    <!-- P (Playback / Paste) -->
+    <g transform="translate(792, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22C55E"/>
+      <text x="10" y="24" class="lbl-main">P</text>
+      <text x="10" y="44" class="lbl-sub">paste</text>
+      <text x="10" y="59" class="lbl-shft">P:prv*</text>
+    </g>
+    <!-- [ (Karaoke offset -) -->
+    <g transform="translate(880, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22D3EE"/>
+      <text x="10" y="24" class="lbl-main">[</text>
+      <text x="10" y="44" class="lbl-sub">-0.1s</text>
+      <text x="10" y="59" class="lbl-shft">lyric</text>
+    </g>
+    <!-- ] (Karaoke offset +) -->
+    <g transform="translate(968, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22D3EE"/>
+      <text x="10" y="24" class="lbl-main">]</text>
+      <text x="10" y="44" class="lbl-sub">+0.1s</text>
+      <text x="10" y="59" class="lbl-shft">lyric</text>
+    </g>
+  </g>
+
+  <!-- ROW 2: A S D F G H J K L ' \ (x starts at 111, pitch 88) -->
+  <g transform="translate(111, 170)">
+    <!-- A (Library) -->
+    <g transform="translate(0, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">A</text>
+      <text x="10" y="44" class="lbl-sub">add*</text>
+      <text x="10" y="59" class="lbl-shft">A:new</text>
+    </g>
+    <!-- S (Library Save) -->
+    <g transform="translate(88, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">S</text>
+      <text x="10" y="44" class="lbl-sub">save</text>
+      <text x="10" y="59" class="lbl-shft">S:play</text>
+    </g>
+    <!-- D (Library) -->
+    <g transform="translate(176, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">D</text>
+      <text x="10" y="44" class="lbl-sub">del*</text>
+      <text x="10" y="59" class="lbl-shft">ctx</text>
+    </g>
+    <!-- F (Library Fav) -->
+    <g transform="translate(264, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">F</text>
+      <text x="10" y="44" class="lbl-sub">follow*</text>
+      <text x="10" y="59" class="lbl-shft">F:fav</text>
+    </g>
+    <!-- G (Nav) -->
+    <g transform="translate(352, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">G</text>
+      <text x="10" y="44" class="lbl-sub">G:alb</text>
+      <text x="10" y="59" class="lbl-shft">^A:art</text>
+    </g>
+    <!-- H (Nav) -->
+    <g transform="translate(440, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">H</text>
+      <text x="10" y="44" class="lbl-sub">← left</text>
+      <text x="10" y="59" class="lbl-shft">H:top</text>
+    </g>
+    <!-- J (Nav) -->
+    <g transform="translate(528, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">J</text>
+      <text x="10" y="44" class="lbl-sub">↓ down</text>
+      <text x="10" y="59" class="lbl-shft">Shft:↕</text>
+    </g>
+    <!-- K (Nav) -->
+    <g transform="translate(616, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">K</text>
+      <text x="10" y="44" class="lbl-sub">↑ up</text>
+      <text x="10" y="59" class="lbl-shft">Shft:↕</text>
+    </g>
+    <!-- L (Nav) -->
+    <g transform="translate(704, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">L</text>
+      <text x="10" y="44" class="lbl-sub">→ rght</text>
+      <text x="10" y="59" class="lbl-shft">L:bot</text>
+    </g>
+    <!-- ' (Sort) -->
+    <g transform="translate(792, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">'</text>
+      <text x="10" y="44" class="lbl-sub">sort</text>
+      <text x="10" y="59" class="lbl-shft">menu</text>
+    </g>
+    <!-- \ (Relay Health) -->
+    <g transform="translate(880, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F97316"/>
+      <text x="10" y="24" class="lbl-main">\</text>
+      <text x="10" y="44" class="lbl-sub">relay</text>
+      <text x="10" y="59" class="lbl-shft">Alt+r</text>
+    </g>
+  </g>
+
+  <!-- ROW 3: Z X C V B N M , . / (x starts at 155, pitch 88) -->
+  <g transform="translate(155, 250)">
+    <!-- Z (Archive Album) -->
+    <g transform="translate(0, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">Z</text>
+      <text x="10" y="44" class="lbl-sub">sv:alb</text>
+      <text x="10" y="59" class="lbl-shft">batch</text>
+    </g>
+    <!-- X (Delete) -->
+    <g transform="translate(88, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F59E0B"/>
+      <text x="10" y="24" class="lbl-main">X</text>
+      <text x="10" y="44" class="lbl-sub">del*</text>
+      <text x="10" y="59" class="lbl-shft">crud</text>
+    </g>
+    <!-- C (unused) -->
+    <g transform="translate(176, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-dim" x="0" y="0" width="78" height="68" rx="7"/>
+      <text x="10" y="24" class="lbl-dim">C</text>
+    </g>
+    <!-- V (Views / Karaoke) -->
+    <g transform="translate(264, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22D3EE"/>
+      <text x="10" y="24" class="lbl-main">V</text>
+      <text x="10" y="44" class="lbl-sub">anlyz</text>
+      <text x="10" y="59" class="lbl-shft">v:lrc*</text>
+    </g>
+    <!-- B (Views / Karaoke) -->
+    <g transform="translate(352, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22D3EE"/>
+      <text x="10" y="24" class="lbl-main">B</text>
+      <text x="10" y="44" class="lbl-sub">B:lrc</text>
+      <text x="10" y="59" class="lbl-shft">b:algn*</text>
+    </g>
+    <!-- N (Views) -->
+    <g transform="translate(440, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22D3EE"/>
+      <text x="10" y="24" class="lbl-main">N</text>
+      <text x="10" y="44" class="lbl-sub">N:art</text>
+      <text x="10" y="59" class="lbl-shft">cover</text>
+    </g>
+    <!-- M (Views / Mid) -->
+    <g transform="translate(528, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22D3EE"/>
+      <text x="10" y="24" class="lbl-main">M</text>
+      <text x="10" y="44" class="lbl-sub">M:mini</text>
+      <text x="10" y="59" class="lbl-shft">M:mid</text>
+    </g>
+    <!-- , (Playback) -->
+    <g transform="translate(616, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22C55E"/>
+      <text x="10" y="24" class="lbl-main">,</text>
+      <text x="10" y="44" class="lbl-sub">seek-</text>
+      <text x="10" y="59" class="lbl-shft">&lt;:prev</text>
+    </g>
+    <!-- . (Playback) -->
+    <g transform="translate(704, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#22C55E"/>
+      <text x="10" y="24" class="lbl-main">.</text>
+      <text x="10" y="44" class="lbl-sub">seek+</text>
+      <text x="10" y="59" class="lbl-shft">&gt;:next</text>
+    </g>
+    <!-- / (Search / Help) -->
+    <g transform="translate(792, 0)">
+      <rect class="key-lip" x="0" y="3" width="78" height="68" rx="7"/>
+      <rect class="key-cap" x="0" y="0" width="78" height="68" rx="7"/>
+      <rect x="8" y="0" width="62" height="3" rx="1.5" fill="#F97316"/>
+      <text x="10" y="24" class="lbl-main">/</text>
+      <text x="10" y="44" class="lbl-sub">search</text>
+      <text x="10" y="59" class="lbl-shft">?:help</text>
+    </g>
+  </g>
+
+  <!-- BOTTOM MODIFIER ROW (y = 332, h = 46, aligned x = 155..1025) -->
+  <g transform="translate(155, 332)">
+    <!-- Shift + hjkl -->
+    <rect class="key-lip" x="0" y="3" width="240" height="46" rx="7"/>
+    <rect class="key-cap" x="0" y="0" width="240" height="46" rx="7"/>
+    <rect x="10" y="0" width="220" height="3" rx="1.5" fill="#F59E0B"/>
+    <text x="120" y="20" text-anchor="middle" class="mod-main">Shift + h / j / k / l</text>
+    <text x="120" y="36" text-anchor="middle" class="mod-sub">Resize panels  ({ } ( ) |)</text>
+
+    <!-- Space -->
+    <rect class="key-lip" x="252" y="3" width="340" height="46" rx="7"/>
+    <rect class="key-cap" x="252" y="0" width="340" height="46" rx="7"/>
+    <rect x="262" y="0" width="320" height="3" rx="1.5" fill="#22C55E"/>
+    <text x="422" y="20" text-anchor="middle" class="mod-main">Space</text>
+    <text x="422" y="36" text-anchor="middle" class="mod-sub">Play / Pause</text>
+
+    <!-- Ctrl + s -->
+    <rect class="key-lip" x="604" y="3" width="130" height="46" rx="7"/>
+    <rect class="key-cap" x="604" y="0" width="130" height="46" rx="7"/>
+    <rect x="614" y="0" width="110" height="3" rx="1.5" fill="#F97316"/>
+    <text x="669" y="20" text-anchor="middle" class="mod-main">Ctrl + s</text>
+    <text x="669" y="36" text-anchor="middle" class="mod-sub">Playlist sync</text>
+
+    <!-- Ctrl + q -->
+    <rect class="key-lip" x="746" y="3" width="124" height="46" rx="7"/>
+    <rect class="key-cap" x="746" y="0" width="124" height="46" rx="7"/>
+    <rect x="756" y="0" width="104" height="3" rx="1.5" fill="#F97316"/>
+    <text x="808" y="20" text-anchor="middle" class="mod-main">Ctrl + q</text>
+    <text x="808" y="36" text-anchor="middle" class="mod-sub">Quit</text>
+  </g>
+
+  <!-- Footer Note -->
+  <text x="600" y="408" text-anchor="middle" class="ftr-txt">* In Library: a add · r rename · x/d delete   |   Inside Karaoke (T): v/P cycle lyric provider · t romanization · b align · f auto-follow</text>
+</svg>

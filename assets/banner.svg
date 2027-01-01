@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="EchoVena — Terminal Music Streamer, Offline Archiver &amp; Live Karaoke">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#111822"/>
+    </linearGradient>
+    <linearGradient id="barCoral" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#FB923C" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="barCyan" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#67E8F9" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="barGreen" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#22C55E" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#4ADE80" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="barAmber" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#FCD34D" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Terminal Card -->
+  <rect x="0.5" y="0.5" width="1199" height="319" rx="14" fill="url(#bg)" stroke="#21262D" stroke-width="1"/>
+
+  <!-- Subtle Horizontal Scanline Hairline -->
+  <line x1="0" y1="44" x2="1200" y2="44" stroke="#21262D" stroke-width="1"/>
+
+  <!-- Window Dots (Muted Obsidian Style) -->
+  <circle cx="28" cy="22" r="5" fill="#30363D"/>
+  <circle cx="46" cy="22" r="5" fill="#30363D"/>
+  <circle cx="64" cy="22" r="5" fill="#30363D"/>
+
+  <!-- Top Right Telemetry Label -->
+  <text x="1172" y="27" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" letter-spacing="1.6" fill="#7D8590">v1.2.0  ·  RUST  ·  60 FPS</text>
+
+  <!-- Subtle Background Grid (Right Side Only) -->
+  <g stroke="#1C2128" stroke-width="1">
+    <line x1="760" y1="90" x2="1152" y2="90"/>
+    <line x1="760" y1="130" x2="1152" y2="130"/>
+    <line x1="760" y1="170" x2="1152" y2="170"/>
+    <line x1="760" y1="210" x2="1152" y2="210"/>
+    <line x1="760" y1="250" x2="1152" y2="250"/>
+  </g>
+
+  <!-- Geometric FFT Spectrum Bars -->
+  <g>
+    <!-- Coral (YouTube) -->
+    <rect x="768" y="206" width="14" height="44" rx="2" fill="url(#barCoral)"/>
+    <rect x="789" y="168" width="14" height="82" rx="2" fill="url(#barCoral)"/>
+    <rect x="810" y="122" width="14" height="128" rx="2" fill="url(#barCoral)"/>
+    <rect x="831" y="150" width="14" height="100" rx="2" fill="url(#barCoral)"/>
+    <rect x="852" y="188" width="14" height="62" rx="2" fill="url(#barCoral)"/>
+    <!-- Cyan (Mornye FLAC) -->
+    <rect x="873" y="112" width="14" height="138" rx="2" fill="url(#barCyan)"/>
+    <rect x="894" y="84"  width="14" height="166" rx="2" fill="url(#barCyan)"/>
+    <rect x="915" y="136" width="14" height="114" rx="2" fill="url(#barCyan)"/>
+    <rect x="936" y="102" width="14" height="148" rx="2" fill="url(#barCyan)"/>
+    <!-- Emerald (Spotify) -->
+    <rect x="957" y="148" width="14" height="102" rx="2" fill="url(#barGreen)"/>
+    <rect x="978" y="116" width="14" height="134" rx="2" fill="url(#barGreen)"/>
+    <rect x="999" y="162" width="14" height="88" rx="2" fill="url(#barGreen)"/>
+    <rect x="1020" y="134" width="14" height="116" rx="2" fill="url(#barGreen)"/>
+    <rect x="1041" y="176" width="14" height="74" rx="2" fill="url(#barGreen)"/>
+    <!-- Amber (Local PC) -->
+    <rect x="1062" y="154" width="14" height="96" rx="2" fill="url(#barAmber)"/>
+    <rect x="1083" y="184" width="14" height="66" rx="2" fill="url(#barAmber)"/>
+    <rect x="1104" y="198" width="14" height="52" rx="2" fill="url(#barAmber)"/>
+    <rect x="1125" y="218" width="14" height="32" rx="2" fill="url(#barAmber)"/>
+  </g>
+
+  <!-- Baseline under Spectrum -->
+  <line x1="760" y1="258" x2="1152" y2="258" stroke="#30363D" stroke-width="1"/>
+  <text x="1148" y="276" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" letter-spacing="1.2" fill="#484F58">20 Hz   ·   FLAC / OPUS   ·   20 kHz</text>
+
+  <!-- Wordmark -->
+  <text x="56" y="128" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="68" font-weight="800" letter-spacing="4" fill="#F0F6FC">ECHOVENA</text>
+
+  <!-- Tagline -->
+  <text x="58" y="160" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13.5" letter-spacing="1.5" fill="#8B949E">TERMINAL MUSIC STREAMER · OFFLINE ARCHIVER · LIVE KARAOKE</text>
+
+  <!-- Source Pills -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="0.9">
+    <!-- YouTube -->
+    <rect x="58" y="186" width="96" height="26" rx="4" fill="#161B22" stroke="#F97316" stroke-opacity="0.6" stroke-width="1"/>
+    <circle cx="72" cy="199" r="3" fill="#F97316"/>
+    <text x="82" y="203" fill="#FDBA74">YOUTUBE</text>
+
+    <!-- Mornye FLAC -->
+    <rect x="166" y="186" width="128" height="26" rx="4" fill="#161B22" stroke="#22D3EE" stroke-opacity="0.6" stroke-width="1"/>
+    <circle cx="180" cy="199" r="3" fill="#22D3EE"/>
+    <text x="190" y="203" fill="#A5F3FC">MORNYE FLAC</text>
+
+    <!-- Spotify -->
+    <rect x="306" y="186" width="96" height="26" rx="4" fill="#161B22" stroke="#22C55E" stroke-opacity="0.6" stroke-width="1"/>
+    <circle cx="320" cy="199" r="3" fill="#22C55E"/>
+    <text x="330" y="203" fill="#86EFAC">SPOTIFY</text>
+
+    <!-- Local PC -->
+    <rect x="414" y="186" width="104" height="26" rx="4" fill="#161B22" stroke="#F59E0B" stroke-opacity="0.6" stroke-width="1"/>
+    <circle cx="428" cy="199" r="3" fill="#F59E0B"/>
+    <text x="438" y="203" fill="#FDE68A">LOCAL PC</text>
+  </g>
+
+  <!-- Terminal Prompt -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14">
+    <text x="58" y="268" fill="#484F58">$</text>
+    <text x="76" y="268" fill="#E6EDF3">echovena</text>
+    <rect x="150" y="255" width="8" height="16" rx="1" fill="#22D3EE" opacity="0.85"/>
+  </g>
+</svg>
